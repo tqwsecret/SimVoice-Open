@@ -325,7 +325,8 @@ local function flush_events()
         local slot = oldest_slot("app_rpt_", 16)
         if not slot then break end
         local key = "app_rpt_" .. slot
-        if not deliver("report", key, fskv.get(key)) then return false end
+        local report = fskv.get(key)
+        if not deliver("report", key, report) then return false end
     end
     for _ = 1, 32 do
         if busy() then return true end

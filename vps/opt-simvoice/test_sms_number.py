@@ -11,7 +11,7 @@ class SmsNumberTest(unittest.TestCase):
         self.assertEqual(norm('01012345678', '460'), '+861012345678')
 
     def test_china_service_numbers_stay_raw(self):
-        for number in ('10010', '10086', '95588', '12306', '1065596130', '106907796295598'):
+        for number in ('10010', '10086', '95588', '12306', '1065500000', '106900000000002'):
             self.assertEqual(norm(number, '460'), number)
 
     def test_plus_numbers_unchanged(self):

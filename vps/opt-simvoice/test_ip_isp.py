@@ -34,7 +34,7 @@ class IpIspTests(unittest.TestCase):
         self.folder.cleanup()
 
     def test_lookup(self):
-        hunan = ip_isp.lookup("120.228.96.4", self.db)
+        hunan = ip_isp.lookup("120.228.0.10", self.db)
         self.assertEqual((hunan["asn"], hunan["cc"], hunan["isp_zh"], hunan["isp_en"]),
                          (56047, "CN", "中国移动", "China Mobile"))
         self.assertEqual(ip_isp.lookup("123.120.1.1", self.db)["isp_zh"], "中国联通")
@@ -43,7 +43,7 @@ class IpIspTests(unittest.TestCase):
         self.assertEqual(ip_isp.lookup("1.0.0.1", self.db)["isp_zh"], "CLOUDFLARENET")
         for ip in ("100.0.0.1", "8.8.8.8", "10.1.2.3", "::1", "bad", "", None):
             self.assertIsNone(ip_isp.lookup(ip, self.db), ip)
-        self.assertIsNone(ip_isp.lookup("120.228.96.4", self.folder.name + "/missing.sqlite3"))
+        self.assertIsNone(ip_isp.lookup("120.228.0.10", self.folder.name + "/missing.sqlite3"))
 
     def test_too_small_source_keeps_old_db(self):
         source = self.folder.name + "/small.tsv.gz"
@@ -51,7 +51,7 @@ class IpIspTests(unittest.TestCase):
             out.write("\t".join(ROWS[0]) + "\n")
         with self.assertRaises(RuntimeError):
             ip_isp.build(source, self.db, min_rows=10)
-        self.assertIsNotNone(ip_isp.lookup("120.228.96.4", self.db))
+        self.assertIsNotNone(ip_isp.lookup("120.228.0.10", self.db))
 
     def test_poll_records_egress(self):
         path = self.folder.name + "/api.sqlite3"
@@ -78,8 +78,8 @@ class IpIspTests(unittest.TestCase):
             device = lambda: next(x for x in call("devices")[1]["items"] if x["id"] == 1)
             call("device/poll", {"ready": True}, token="d" * 32)
             self.assertIsNone(device()["egress"])        # 没有 X-Real-IP：不记
-            call("device/poll", {"ready": True}, token="d" * 32, ip="120.228.96.4")
-            self.assertEqual(device()["egress"], dict(ip="120.228.96.4", asn=56047, cc="CN",
+            call("device/poll", {"ready": True}, token="d" * 32, ip="120.228.0.10")
+            self.assertEqual(device()["egress"], dict(ip="120.228.0.10", asn=56047, cc="CN",
                                                       isp_zh="中国移动", isp_en="China Mobile"))
             call("device/sip-state", {"sip_up": True}, token="d" * 32, ip="99.230.1.1")
             self.assertEqual(device()["egress"]["isp_en"], "Rogers")

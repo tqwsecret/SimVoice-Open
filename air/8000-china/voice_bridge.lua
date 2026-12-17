@@ -219,7 +219,7 @@ local function normalize_number(number)
     if mcc == "460" then
         local national = number:match("^%+86(%d+)$")
         if national then
-            -- 固话：E.164 里去掉了长途区号的 0（+86 21 6179 1000），国内拨要补回 0，否则拨成 2161791000 打不通。
+            -- 固话：E.164 里去掉了长途区号的 0（+86 21 5555 0100），国内拨要补回 0，否则拨成 2155550100 打不通。
             -- 手机号 1xx、短服务号、400 / 800 号码都不加 0。
             if national:match("^[2-9]") and #national >= 9 and not national:match("^[48]00") then
                 national = "0" .. national
