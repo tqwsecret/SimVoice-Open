@@ -1,0 +1,134 @@
+# 国内中转入口（2026-12-07）：板子 → 阿里云中转机:13801（中转程序 tools/relay 原样转发 TCP，每条连接重新解析主控域名）→ 本机 18443。
+#
+# 为什么单独开端口、用自签证书：阿里云按 TLS 握手里的域名（SNI）拦截未备案域名，任何端口都拦，
+# 连「IP 当域名」也拦；只有不带域名的握手能过。所以板子按 IP 连、不带 SNI，这里用私有 CA
+# 签的「中转机 IP」证书（板子 relay_ca.lua 只认这个 CA），和主站的 Let's Encrypt 证书互不影响。
+# 私有 CA 私钥只在 /root/.secrets/relay-ca/（root 600），不进 git。
+#
+# 只放行阿里云中转机；只转发设备要用的接口（和主站同一套后端）。
+# 部署：python3 vps/scripts/configure.py render 后，把 build/vps/nginx/simvoice-relay.conf 复制到 /www/server/panel/vhost/nginx/simvoice-relay.conf，nginx -t && nginx -s reload；
+#       把下面 allow 的 203.0.113.50 换成中转机 IP；ufw allow from <中转机 IP> to any port 18443 proto tcp
+# （公开仓库里只放示例地址，线上那份是真实 IP。）
+server {
+    listen 18443 ssl;
+    server_name _;
+    ssl_certificate /root/.secrets/relay-ca/relay-fullchain.crt;
+    ssl_certificate_key /root/.secrets/relay-ca/relay.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    allow 203.0.113.50;   # 中转机 IP
+    deny all;
+
+    location = /v1/device/link {
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3700s;
+        proxy_send_timeout 3700s;
+        proxy_buffering off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+
+    location = /v1/device/poll {
+        client_max_body_size 16k;
+        client_body_timeout 15s;
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 75s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+
+    # 设备接口和远程升级（/v1/fota/check）；App、网页、节点注册不走这里。
+    location ^~ /v1/device/ {
+        client_max_body_size 16k;
+        client_body_timeout 15s;
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+
+    location ^~ /v1/fota/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 120s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+
+    # 北京中转程序（tools/relay）每 20 秒来拿对照表（哪块板子勾了中转、选的哪个节点），也算它的心跳。
+    # 辅助工具下载板子脚本和烧录包（账号登录；主站连不上时经中转走这里，支持断点续传）
+    location ^~ /v1/downloads/ {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Range $http_range;
+        proxy_set_header Connection "";
+        proxy_read_timeout 120s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+    # 辅助工具登录（主站连不上时经中转登录；登录后下载走上面的 /v1/downloads/）。限流按「IP + 邮箱」，经中转也照样生效。
+    location = /v1/auth/login {
+        client_max_body_size 4k;
+        client_body_timeout 15s;
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+    # 辅助工具「所有板子」页（1.10.0 起）：板子清单和诊断日志，都要账号登录。只开这几个，别的 App 接口不走中转。
+    location ~ ^/v1/(devices|admin/devices|devices/[0-9]+/logs|devices/[0-9]+/logs/now)$ {
+        client_max_body_size 4k;
+        client_body_timeout 15s;
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+        proxy_cache off;
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+    location = /v1/relay/map {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host {{api.host}};
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Connection "";
+        proxy_read_timeout 30s;
+        proxy_cache off;
+        access_log off;
+        error_log /www/wwwlogs/simvoice-api.error.log warn;
+    }
+
+    # 板子脚本和烧录包的私密同步目录（tools/winsync、辅助工具「脚本同步」）：国内电脑晚上直连主控常握手失败，
+    # 走中转机这条路下载。目录名是随机密钥，不列目录；支持断点续传（Range）。
+    location ^~ /dl/ {
+        root {{api.web_root}};
+        autoindex off;
+        add_header Cache-Control "no-store";
+        access_log /www/wwwlogs/simvoice-api.log simvoice_api;
+    }
+
+    location / { return 404; }
+}

@@ -1,0 +1,91 @@
+; SimVoice V1.0 —— Asterisk PJSIP 端点
+; 安装脚本会替换掉下面这些占位符：
+;   {{nodes.us1.public_ip}}      这台 VPS 的公网 IP（NAT/云主机必须有，否则 SDP 里是内网地址）
+;   ***已打码***    蜂窝网关（Air780）用的分机
+;   ***已打码***    iPhone 上 SIP 客户端（Groundwire）用的分机
+;   ***已打码***    App 的「转发账户」分机（服务器把来电转给 App 用它）
+;   （第 2 台起的蜂窝网关 1101~ 不在本文件：服务端按库里的密码渲染进 simvoice-gateways.conf）
+;
+; 端点号规则（server.py 的 SIP_ENDPOINT_SLOTS 与 voice_agi.py 必须保持一致）：
+;   设备 1 → 1001；设备 N（N>=2）→ 1100+(N-1)
+
+[global]
+type=global
+user_agent=SimVoice
+
+[transport-simvoice-udp]
+type=transport
+protocol=udp
+bind=0.0.0.0:{{ports.sip}}
+external_signaling_address={{nodes.us1.public_ip}}
+external_media_address={{nodes.us1.public_ip}}
+local_net=127.0.0.1/32
+
+; ---------------------------------------------------------------- 设备 1（蜂窝网关）
+[1001]
+type=endpoint
+transport=transport-simvoice-udp
+context=from-device
+disallow=all
+allow=ulaw,alaw
+auth=auth-1001
+aors=1001
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+; DTMF 带内（2026-11-03 恢复 10-18 已验证方案）：Asterisk 在网关腿合成按键音，网关 PCM 透明桥接进蜂窝上行
+dtmf_mode=inband
+rtp_timeout=90
+
+[auth-1001]
+type=auth
+auth_type=userpass
+username=1001
+password= ***已打码***
+
+[1001]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=300
+
+; ---------------------------------------------------------------- iPhone 上的 SIP 客户端
+[1002]
+type=endpoint
+transport=transport-simvoice-udp
+context=from-iphone
+disallow=all
+allow=ulaw,alaw
+auth=auth-1002
+aors=1002
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+dtmf_mode=rfc4733
+rtp_timeout=90
+
+[auth-1002]
+type=auth
+auth_type=userpass
+username=1002
+password= ***已打码***
+
+[1002]
+type=aor
+max_contacts=1
+remove_existing=yes
+qualify_frequency=30
+
+; ---------------------------------------------------------------- App 的转发账户（1003）
+#include "simvoice-app.conf"
+#include "simvoice-gateways.conf"
+#include "simvoice-apps.conf"
+; 网页版 WebRTC：传输定义 + 每账号独立端点（服务端渲染）
+#include "simvoice-web.conf"
+#include "simvoice-web-endpoints.conf"
+
+; ---------------------------------------------------------------- 多设备：第 2 台起的蜂窝网关
+; 1101~1107 原来写死在这里，2026-12-07 起改由服务端按 device.sip_password 渲染进 simvoice-gateways.conf
+; （移除设备时轮换的密码这样才能进 Asterisk）。这里不要再加网关端点，否则和渲染出的段重名。

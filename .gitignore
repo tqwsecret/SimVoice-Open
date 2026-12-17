@@ -1,0 +1,55 @@
+# 真实配置和生成文件
+vps/config.local.jsonc
+vps/config.local.*.bak
+vps/*.local.*
+# 服务器上自动更新的运行副本（git 形态节点）
+tools/*.sh
+app/ios/Config.generated.xcconfig
+build/
+air/*/config.lua
+# 加拿大 780 两套只留本机，不上传
+air/780-canada*/
+air/*/config.lua.*.bak
+tools/bridge/bin/
+tools/bridge/dist/
+tools/bridge/src/packaging/windows/bin/
+tools/bridge/src/packaging/windows/obj/
+tools/bridge/src/packaging/macos/dist/
+
+# 私有资料和本机文件
+doc/private/
+doc/私密.md
+private/
+Backups/
+.screenshots/
+.trae/
+.trae-html-share-packages/
+.claude/
+__pycache__/
+*.pyc
+*.sqlite3*
+DerivedData/
+xcuserdata/
+.DS_Store
+*.xcuserstate
+*.ipa
+*.dSYM
+*.log
+
+# 不随源码分发的第三方/二进制文件
+air/*.soc
+air/Luatools.app/
+vps/etc-asterisk/*.wav
+*.exe
+*.dmg
+*.spk
+
+# 本机部署配置
+site.txt
+site_config.json
+.env
+.env.*
+udp_targets.local.txt
+udp_result_*.txt
+udp_probe_*.txt
+node_modules/
