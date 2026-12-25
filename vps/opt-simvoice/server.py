@@ -1177,16 +1177,18 @@ def notify_app_enabled(db, owner_id):
         stored = {}
     return bool(stored.get("notify_app", DEFAULTS["notify_app"]))
 
-def notify_push(db, path, owner_id, title, body, ident=None, respect_app_setting=True, voice_root=None):
+def notify_push(db, path, owner_id, title, body, ident=None, respect_app_setting=True, voice_root=None,
+                even_if_active=False):
     """把一个提醒推给这个账号的手机。没配置 APNs、没登记 token、或 App 正在轮询时都直接跳过。
 
     respect_app_setting=False 只给「来电响铃兜底」用：那是通话能力的一部分，不受普通通知开关影响。
+    even_if_active=True：App / 网页开着也推（静音中的来电它们自己不提醒）。
     """
     if owner_id is None or not apns.configured():
         return
     if respect_app_setting and not notify_app_enabled(db, owner_id):
         return
-    if app_recently_active(db, owner_id):
+    if not even_if_active and app_recently_active(db, owner_id):
         return
     tokens = push_tokens_for(db, owner_id)
     if not tokens:
@@ -2341,7 +2343,7 @@ def sms_telegram_text(number, body, source_time, own, info="", gateway=""):
             + (info or "") + "\n发送号码：" + number + "\n发送时间：" + (source_time or "") + "\n" + body)
 
 def call_telegram_text(number, state, source_time, own="", info="", gateway=""):
-    label = {"ringing": "来电", "missed": "未接来电", "ended": "已挂断"}.get(state, "通话事件")
+    label = {"ringing": "来电", "missed": "未接来电", "ended": "已挂断", "quiet": "静音来电"}.get(state, "通话事件")
     text = "☎️\n" + gateway_line(gateway) + label + "：" + number + "\n时间：" + (source_time or "")
     if own or info:
         text += "\n\n本机号码: " + (own or "未知") + "\n" + (info or "")
@@ -4829,8 +4831,6 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                                     self.reply(400, {"error": block, "code": "poweroff_not_allowed"}); return
                             current = voice_storage.device_settings(voice_root, target)
                             merged = {**current, **changes}
-                            if merged.get("quiet_start") and merged.get("quiet_start") == merged.get("quiet_end"):
-                                raise ValueError("开始和结束时间不能相同")
                             if data.get("skip_current") is True:
                                 window = quiet.current_window(merged)
                                 if window:
@@ -5415,6 +5415,18 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 db.commit()
                 quiet_row = db.execute("SELECT quiet FROM calls WHERE id=?", (event,)).fetchone()
                 call_quiet = quiet_row["quiet"] if quiet_row else None
+                # 静音时段但开了「来电仍通知」：不振铃，只在第一次见到这通来电时发一条普通推送 + 一条 TG。
+                if direction == "incoming" and not old and call_quiet == "mute" \
+                        and device_quiet(voice_root, device)[0]["quiet_call_notify"]:
+                    name = db.execute("SELECT name FROM device WHERE id=?", (device,)).fetchone()["name"] or "SIM%d" % device
+                    for ring_owner in [self.user_id] + share_users(db, device):
+                        notify_push(db, path, ring_owner, "静音来电 · " + number, name + " 静音中，没有响铃", event,
+                                    respect_app_setting=False, voice_root=voice_root, even_if_active=True)
+                    if self.user_id is not None and device_wants_relay(db, data, device):
+                        enqueue_telegram(voice_root, event + "#quiet",
+                                         call_telegram_text(number, "quiet", source_time, own_number(data),
+                                                            device_info_line(data), relay_gateway(db, device)),
+                                         self.user_id)
                 # 只在「来电方向 + 三种关键状态」通知，并且**只在设备自己发不了 TG 时**
                 # （事件里 tg=0）才由 VPS 代发；用「事件 id + 状态」当 outbox 主键，同一状态重复上报会去重。
                 # 同上：投递到设备所属账号自己的 bot。

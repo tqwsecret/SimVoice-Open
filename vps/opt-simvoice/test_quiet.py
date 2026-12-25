@@ -71,11 +71,21 @@ class QuietModuleTests(unittest.TestCase):
         for bad in ({"quiet_mode": "sleep"}, {"quiet_start": "24:00"}, {"quiet_end": "7:00"},
                     {"quiet_days": []}, {"quiet_days": [7]}, {"quiet_tz": "Mars/Base"},
                     {"quiet_tz": "../etc/passwd"}, {"quiet_answer": 1},
-                    {"quiet_start": "08:00", "quiet_end": "08:00"}):
+                    {"quiet_call_notify": 1}):
             with self.assertRaises(ValueError, msg=bad):
                 quiet.validate(bad)
         # quiet_skip_until 只能由服务器写
         self.assertEqual(quiet.validate({"quiet_skip_until": 9e9}), {})
+
+    def test_same_start_and_end_is_all_day(self):
+        cfg = self.cfg(quiet_start="00:00", quiet_end="00:00", quiet_tz="America/Toronto")
+        toronto = ZoneInfo("America/Toronto")
+        # 每分钟都在时段里，含零点交界和两次换夏令时（2027-03-14 / 2027-11-07）
+        for day in ("2026-12-25", "2027-03-14", "2027-11-07"):
+            start = int(at(day + " 00:00", toronto))
+            for minute in range(-60, 26 * 60):
+                self.assertEqual(quiet.active(cfg, start + minute * 60)[0], "mute", (day, minute))
+        self.assertEqual(quiet.board_windows(cfg), [])
 
     def test_bad_stored_values_fall_back(self):
         cfg = quiet.config({"quiet_mode": "x", "quiet_start": "nope", "quiet_tz": "Bad/Zone", "quiet_days": "1"})
@@ -199,6 +209,29 @@ class QuietApiTests(unittest.TestCase):
         db = sqlite3.connect(self.path)
         self.assertIsNone(db.execute("SELECT quiet FROM messages WHERE id LIKE '%s2'").fetchone()[0])
         db.close()
+
+    def test_all_day_mute_still_notifies_calls_once(self):
+        code, data = self.call("devices/1/quiet", {"quiet_mode": "mute", "quiet_start": "00:00",
+                                                   "quiet_end": "00:00", "quiet_call_notify": True})
+        self.assertEqual((code, data["active"], data["config"]["quiet_call_notify"]), (200, "mute", True))
+        sent = []
+        real, server.enqueue_telegram = server.enqueue_telegram, lambda *args: sent.append(args[1:3])
+        self.addCleanup(setattr, server, "enqueue_telegram", real)
+        device = lambda route, body: self.call("device/" + route, body, token="d" * 32)
+        device("incoming", {"id": "s1", "number": "+8613800000000", "body": "hi", "tg": 0})
+        self.assertEqual((self.pushes, sent), ([], []))        # 短信不提醒
+        for state in ("ringing", "ringing", "answered", "ended"):
+            self.assertEqual(device("call", {"id": "c1", "number": "+8613800000000", "tg": 0,
+                                             "direction": "incoming", "state": state})[0], 200)
+        self.assertEqual(len(self.pushes), 1)
+        self.assertIn("静音来电", self.pushes[0][0])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("静音来电", sent[0][1])
+        device("call", {"id": "c2", "number": "10010", "tg": 0, "direction": "outgoing", "state": "ringing"})
+        self.assertEqual(len(self.pushes), 1)                  # 拨出不算
+        server.quiet_watch(self.path, str(self.root))
+        server.quiet_watch(self.path, str(self.root), now=time.time() + 5 * 86400)
+        self.assertEqual(len(self.pushes), 1)                  # 跨天也没有「静音结束」
 
     def test_poll_windows_fly_and_sms_hold(self):
         poll = lambda **extra: self.call("device/poll", {"ready": True, **extra}, token="d" * 32)[1]

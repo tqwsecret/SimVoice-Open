@@ -4,6 +4,8 @@
 所以会跟着 node_sync 同步到 US2 / HK，换机主时也和接听设置一起清掉。
 
 - 静音（mute）：来电照样进服务器，但不振铃 App / 网页、不推送；可选「自动接听留言」。短信照收不推送。
+  quiet_call_notify=True 时来电仍发一条普通通知（App 推送 + TG），但不振铃。
+- 开始和结束相同 = 全天：一段接一段，中间不断开，也就不会每天发一条「静音结束」。
 - 关机（poweroff）：板子按服务器算好的时间段（绝对时间戳）自己开关飞行模式。
   对方听到运营商的「已关机」，短信由运营商暂存，开机后补发；板子收不到来电，来电记录靠运营商的来电提醒短信。
 - 时间按 quiet_tz（IANA 时区名）算；quiet_tz_follow=True 时 App 发现手机时区变了会自动改 quiet_tz。
@@ -21,10 +23,11 @@ except ImportError:   # 节点 Python 太老时：时区一律按北京时间算
     ZoneInfoNotFoundError = Exception
 
 KEYS = ("quiet_mode", "quiet_start", "quiet_end", "quiet_days", "quiet_tz",
-        "quiet_tz_follow", "quiet_answer", "quiet_skip_until")
+        "quiet_tz_follow", "quiet_answer", "quiet_call_notify", "quiet_skip_until")
 DEFAULTS = {"quiet_mode": "off", "quiet_start": "23:00", "quiet_end": "07:00",
             "quiet_days": [0, 1, 2, 3, 4, 5, 6], "quiet_tz": "Asia/Shanghai",
-            "quiet_tz_follow": True, "quiet_answer": False, "quiet_skip_until": 0}
+            "quiet_tz_follow": True, "quiet_answer": False,
+            "quiet_call_notify": False, "quiet_skip_until": 0}
 MODES = ("off", "mute", "poweroff")
 HORIZON_DAYS = 8          # 下发给板子的时间段覆盖多少天（板子离线也能按计划开关）
 MAX_WINDOWS = 10
@@ -66,14 +69,10 @@ def validate(values):
         elif key == "quiet_tz":
             if zone(value) is None:
                 raise ValueError("时区无效")
-        elif key in ("quiet_tz_follow", "quiet_answer"):
+        elif key in ("quiet_tz_follow", "quiet_answer", "quiet_call_notify"):
             if type(value) is not bool:
                 raise ValueError("开关必须是 true / false")
         cleaned[key] = value
-    start = cleaned.get("quiet_start")
-    end = cleaned.get("quiet_end")
-    if start is not None and start == end:
-        raise ValueError("开始和结束时间不能相同")
     return cleaned
 
 
@@ -99,6 +98,7 @@ def config(settings):
     except (TypeError, ValueError):
         cfg["quiet_skip_until"] = 0
     cfg["quiet_answer"] = cfg["quiet_answer"] is True
+    cfg["quiet_call_notify"] = cfg["quiet_call_notify"] is True
     cfg["quiet_tz_follow"] = cfg["quiet_tz_follow"] is not False
     return cfg
 
