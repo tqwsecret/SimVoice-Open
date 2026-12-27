@@ -347,6 +347,7 @@ local function on_cc(status)
             stop_timers()
             cellular = "connected"
             signaling = "answering"
+            reset_stall_watch()   -- 接通前已经在传声音：卡死检测从接通这一刻重新算
             report_outbound("answered")
             info("SIMVOICE_OUTBOUND_CONNECTED; answering Groundwire")
             if not invoke(sip.accept) then release("SIP answer failed"); return end
@@ -364,9 +365,11 @@ local function on_cc(status)
         end
     elseif status == "AUDIO_START" then
         if direction == "outbound" and cellular == "dialing" then
-            -- Cellular early audio does not mean the remote party answered.
+            -- 对方接起之前运营商就在放声音（「已关机」「空号」、彩铃）：回 183 把声音先传给 App。
+            -- 这不算接听，仍要等 CONNECTED 才回 200。
             audio_started = true
             info("OUTBOUND_EARLY_AUDIO; waiting for CONNECTED/CONNECTED_NUMBER")
+            if signaling == "ringing" then invoke(sip.progress) end
             return
         end
         if cellular == "answering" or cellular == "connected" then
@@ -499,7 +502,7 @@ local function on_sip(event, action, data)
                     rx-last_stats.rx, lost-last_stats.lost)
             end
         end
-        if tx and rx and audio_started and M.busy() and last_stats and not tx_stalled then
+        if tx and rx and audio_started and cellular == "connected" and last_stats and not tx_stalled then
             if tx > last_stats.tx then
                 tx_last_growth = now
             elseif tx_last_growth and (now - tx_last_growth) >= STALL_SECONDS then
@@ -577,7 +580,7 @@ function M.init()
         local_port = 20000 + (mcu.ticks() % 20000), rotate_local_port = true,
         rtp_port = cfg.SIP_RTP_PORT or 40000,
         codecs = {"PCMU", "PCMA"}, ptime = 20, expires = 180,
-        call_timeout = 25, auto_answer = false, early_media = false,
+        call_timeout = 25, auto_answer = false, early_media = true,
         debug_sip_response = false, cc_sip_bridge = true,
         audio_mode = voip.AUDIO_MODE_BRIDGE,
     })

@@ -1667,9 +1667,8 @@ local function sip_task(opts)
                     local_tag = local_tag
                 }
                 net_send_on(netc, build_response(state, req_headers, 100, "Trying", nil, ""))
-                if not state.early_media then
-                    net_send_on(netc, build_response(state, req_headers, 180, "Ringing", nil, ""))
-                end
+                -- 开了早期媒体也先回 180：运营商不一定会在接通前放声音，183 等真有声音时再发。
+                net_send_on(netc, build_response(state, req_headers, 180, "Ringing", nil, ""))
                 emit_call("incoming", {
                     from = req_headers["from"],
                     call_id = req_headers["call-id"],

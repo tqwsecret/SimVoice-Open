@@ -6,7 +6,7 @@ package.loaded.sms_transport={busy=function() return false end}
 local cc_inits, sip_starts, sip_stops, sip_config, callback = 0,0,0
 local events={}
 log={info=function() end,warn=function() end}
-sys={taskInit=function() end,timerStart=function() return 1 end,
+sys={taskInit=function() end,timerStart=function() return 1 end,timerStop=function() end,
     subscribe=function(name,fn) events[name]=fn end,publish=function() end}
 mcu={ticks=function() return 12345 end}
 socket={LWIP_GP=1,dft=function() return 1 end,localIP=function() return '10.0.0.2' end}
@@ -39,3 +39,45 @@ for input, want in pairs({['+862155550100']='02155550100', ['+8695533']='95533',
     assert(bridge.formatNumber(input)==want, input..' -> '..tostring(bridge.formatNumber(input)))
 end
 print('PASS: China dialing prefixes')
+-- 拨出时运营商在接通前放声音：只传声音，不接听；接通后才接听。来电不走这条。
+do
+    local calls, now = {}, 1000
+    local function n(name) return calls[name] or 0 end
+    local function hit(name) return function() calls[name]=(calls[name] or 0)+1; return true end end
+    local real_time=os.time
+    os.time=function(t) if t then return real_time(t) end return now end
+    package.loaded.voice_bridge=nil
+    package.loaded.app_sms={call=function(_,_,state) calls[state]=(calls[state] or 0)+1 end}
+    local lib=package.loaded.exsip
+    lib.progress, lib.accept, lib.hangUp, lib.fail, lib.dial = hit'progress', hit'accept', hit'sip_hangup', hit'fail', hit'sip_dial'
+    cc.dial, cc.hangUp, cc.accept = hit'cc_dial', hit'cc_hangup', hit'cc_accept'
+    local b=require 'voice_bridge'
+    assert(b.init()); callback('register','ok',{})
+    assert(sip_config.early_media==true)
+    local function dial() calls={}; callback('call','incoming',{uri='sip:simvoice-+8613800138000@1.2.3.4'}); assert(n'cc_dial'==1) end
+    local function stats(tx) callback('voip','stats',{tx_packets=tx,rx_packets=tx,rx_lost=0}); now=now+5 end
+    -- 对方关机：放完提示音，运营商挂断。
+    dial(); events.CC_IND('AUDIO_START')
+    assert(n'progress'==1 and n'accept'==0 and n'answered'==0, 'carrier prompt must reach the App without answering')
+    callback('media','ready',{}); stats(10); stats(10); stats(10)
+    assert(n'cc_hangup'==0, 'stall watchdog must not cut a call before it is answered')
+    events.CC_IND('DISCONNECTED'); assert(n'sip_hangup'==1 and n'ended'==1); callback('call','ended',{}); assert(not b.busy())
+    -- 有彩铃再接起；接通后声音真的停住仍要挂断。
+    dial(); events.CC_IND('AUDIO_START'); stats(10); stats(10); events.CC_IND('CONNECTED')
+    assert(n'accept'==1 and n'answered'==1)
+    callback('call','connected',{}); stats(300); stats(550); assert(n'cc_hangup'==0)
+    stats(550); assert(n'cc_hangup'==1, 'stall watchdog must still work after answer')
+    events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
+    -- 接通前没有声音：和以前一样，不发 183。
+    dial(); events.CC_IND('CONNECTED'); assert(n'progress'==0 and n'accept'==1)
+    events.CC_IND('AUDIO_START'); assert(n'progress'==0)
+    events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
+    -- App 先挂了，迟到的声音不能再发 183。
+    dial(); callback('call','ended',{}); events.CC_IND('AUDIO_START'); assert(n'progress'==0 and n'cc_hangup'==1)
+    events.CC_IND('DISCONNECTED'); assert(not b.busy())
+    -- 来电照旧。
+    calls={}; events.CC_IND('INCOMINGCALL'); callback('call','connected',{}); events.CC_IND('AUDIO_START')
+    assert(n'sip_dial'==1 and n'cc_accept'==1 and n'progress'==0)
+    os.time=real_time
+end
+print('PASS: outbound carrier early audio is relayed without answering')

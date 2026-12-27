@@ -194,3 +194,22 @@ receive('INVITE','99999999999999999999',SDP); sip.answer(); receive('ACK','99999
 receive('BYE',2); receive('INVITE',1,SDP); sip.answer(); sip.hangup(); advance(5000); out={}; invite2()
 assert(has('^SIP/2.0 180'), 'board must still ring after broken packets'); sip.stop(); pump()
 print('PASS: broken packets are dropped')
+-- ⑥ 接通前的运营商声音（「已关机」、彩铃）：先 180，有声音时回 183 并启动语音；不算接通，接起后语音不重启。
+local function count(name) local n=0; for _,e in ipairs(events) do if e==name then n=n+1 end end return n end
+opts.early_media=true; begin(); receive('INVITE',1,SDP)
+assert(has('^SIP/2.0 180') and not has('^SIP/2.0 183') and count('media:ready')==0, 'ring first, no media yet')
+sip.progress()
+assert(has('^SIP/2.0 183.*m=audio') and count('media:ready')==1, '183 must carry SDP and start media')
+assert(not has('^SIP/2.0 200') and not seen('call:established'), 'early media is not an answer')
+sip.answer(); receive('ACK',1)
+assert(has('^SIP/2.0 200') and count('call:established')==1 and count('media:ready')==1, 'answer must keep the running media')
+sip.stop(); pump()
+-- 提示音放完运营商挂断：回失败、停语音，下一通照常振铃。
+begin(); receive('INVITE',1,SDP); sip.progress(); sip.hangup()
+assert(has('^SIP/2.0 486') and count('media:stop')==1 and seen('call:ended'), 'carrier hangup must end early media')
+out={}; invite2(); assert(has('^SIP/2.0 180'), 'next call must ring after early media'); sip.stop(); pump()
+-- 听提示音时 App 先挂断。
+begin(); receive('INVITE',1,SDP); sip.progress(); receive('CANCEL',1)
+assert(has('^SIP/2.0 487') and count('media:stop')==1 and seen('call:ended'), 'caller cancel must stop early media')
+out={}; invite2(); assert(has('^SIP/2.0 180'), 'next call must ring after cancel'); sip.stop(); pump()
+print('PASS: carrier early media before answer, answer, carrier hangup and caller cancel')
