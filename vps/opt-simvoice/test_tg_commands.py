@@ -35,6 +35,43 @@ class TgCommandTests(unittest.TestCase):
   self.assertEqual(tg_commands.normalize('13800138000','460'),'+8613800138000')
   self.assertEqual(tg_commands.normalize('13800138000','302'),'+13800138000')
 
+ def test_normalize_mainland_service_numbers_match_app(self):
+  for raw in ('10010','95588','1065500000','4001234567','01012345678','8613800138000','008613800138000','13800138000'):
+   self.assertEqual(tg_commands.normalize(raw,'460'),server.normalize_sms_number(raw,'460'),raw)
+  self.assertEqual(tg_commands.normalize('4001234567','460'),'4001234567')   # 以前会当成北美号补 +1
+
+ def add_command(self,ident,status,created,owner=2):
+  with tg_commands.connect(self.path) as db:
+   if status:
+    db.execute("INSERT INTO messages(id,number,body,direction,status,created_at,device_id,owner_id) "
+               "VALUES(?,'+19295550105','x','outbound',?,'2026-01-01T00:00:00+00:00',1,?)",(ident,status,owner))
+   db.execute("INSERT INTO tg_commands VALUES(?,?,NULL)",(ident,created));db.commit()
+
+ def test_waiting_or_deleted_commands_do_not_block_receipts(self):
+  now=tg_commands.time.time()
+  for i in range(60):self.add_command('old%d'%i,None if i%2 else 'queued',now-1000+i)
+  self.add_command('done','submitted',now)
+  sent=[]
+  with patch.object(tg_commands,'send',side_effect=lambda t,*a:sent.append(t) or True):
+   with tg_commands.connect(self.path) as db:tg_commands.report_results(db)
+  self.assertEqual(len(sent),1)
+
+ def test_receipt_is_retried_when_telegram_is_down(self):
+  now=tg_commands.time.time()
+  self.add_command('a','submitted',now-10);self.add_command('b','failed',now-5);self.add_command('c','submitted',now,1)
+  calls=[]
+  def down(text,owner,root=None):calls.append(owner);return owner==1
+  with patch.object(tg_commands,'send',side_effect=down):
+   with tg_commands.connect(self.path) as db:tg_commands.report_results(db)
+  self.assertEqual(calls,[2,1])   # 账号 2 连不上只试一次，不挡账号 1
+  with patch.object(tg_commands,'send',return_value=True) as send:
+   with tg_commands.connect(self.path) as db:tg_commands.report_results(db)
+  self.assertEqual(send.call_count,2)
+  self.add_command('late','submitted',now-4000)
+  with patch.object(tg_commands,'send',return_value=False):
+   with tg_commands.connect(self.path) as db:tg_commands.report_results(db)
+  self.assertIsNotNone(self.rows("SELECT notified FROM tg_commands WHERE id='late'")[0]['notified'])
+
  def test_parse_sms_and_reply_forms(self):
   message=dict(text='/sms +19295550105 你好',date=1000)
   with patch.object(tg_commands.time,'time',return_value=1000):

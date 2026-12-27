@@ -185,6 +185,7 @@ private final class TcpFlow: Flow {
     private let key: String
     private let sport: Int, dport: Int
     private let dst: [UInt8]
+    let boardISN: UInt32
     private var rcvNxt: UInt32
     private let iss = UInt32.random(in: 0...UInt32.max)
     private var sndUna: UInt32
@@ -214,6 +215,7 @@ private final class TcpFlow: Flow {
         self.sport = sport
         self.dst = dst
         self.dport = dport
+        boardISN = seq
         rcvNxt = seq &+ 1
         sndUna = iss
         sndNxt = iss
@@ -492,6 +494,9 @@ private final class SerialPort {
     deinit { close(fd) }
 }
 
+/// 和板子 usb_transport 的上限一致。
+private let maxFrame = 16380
+
 private struct FrameParser {
     private var buffer: [UInt8] = []
 
@@ -505,6 +510,10 @@ private struct FrameParser {
                 continue
             }
             let length = Int(buffer[position + 2]) << 8 | Int(buffer[position + 3])
+            if length > maxFrame {  // 没对齐：往后挪一个字节重新找帧头
+                position += 1
+                continue
+            }
             if buffer.count - position < 4 + length { break }
             let payload = Array(buffer[(position + 4)..<(position + 4 + length)])
             frames.append((buffer[position + 1], payload[...]))
@@ -802,6 +811,9 @@ final class BridgeEngine {
         guard payload.count >= offset else { return }
         let data = payload.dropFirst(offset)
         let key = "\(sport)|\(dst)|\(dport)"
+        if let old = tcpFlows[key], flags & syn != 0, flags & ack == 0, seq != old.boardISN {
+            old.close()  // 板子重启后又用到同一个端口：旧连接作废，否则新连接一直没人理
+        }
         if let flow = tcpFlows[key] {
             flow.onPacket(seq: seq, ackNumber: ackNumber, flags: flags, window: window, data: data)
         } else if flags & syn != 0 && flags & ack == 0 {

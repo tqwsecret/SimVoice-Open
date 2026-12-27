@@ -114,7 +114,8 @@ def normalize(raw, mcc):
 
     与设备侧同一口径：**只允许**数字、开头的 +、以及空格/(/)/-/. 这类分隔符；
     出现字母或其它字符就整条拒绝（绝不静默删字符、绝不猜）。
-    大陆卡（MCC 460）下，11 位 1 开头按 +86 补；其余按北美习惯（10 位补 +1）。
+    大陆卡（MCC 460）下和 App 发短信同一套规则：手机、固话补 +86，服务号（10010、95588、106…）原样发；
+    其余按北美习惯（10 位补 +1）。
     """
     if not isinstance(raw, str):
         return None
@@ -129,8 +130,16 @@ def normalize(raw, mcc):
         return None
     if value.startswith("+"):
         return "+" + digits
-    if mcc == "460" and len(digits) == 11 and digits.startswith("1"):
-        return "+86" + digits
+    if str(mcc or "") == "460":
+        if digits.startswith("00") and len(digits) > 8:
+            return "+" + digits[2:]
+        if re.fullmatch(r"861[3-9][0-9]{9}", digits):
+            return "+" + digits
+        if re.fullmatch(r"1[3-9][0-9]{9}", digits):
+            return "+86" + digits
+        if re.fullmatch(r"0[0-9]{9,11}", digits):
+            return "+86" + digits[1:]
+        return digits
     if len(digits) == 10:
         return "+1" + digits
     if len(digits) == 11 and digits.startswith("1"):
@@ -305,6 +314,9 @@ def handle(db, endpoint, update, mcc, owner_id=None, device_id=1, chat=None, use
         send("📨 已排给设备发送\n接收号码：" + queued[1] + "\n" + queued[2], queued[4], root)
     return True
 
+RECEIPT_RETRY_SECONDS = 3600
+
+
 def report_results(db, root=None):
     """把设备的执行结果回一条到 TG（submitted/failed/unknown 三种终态）。
 
@@ -312,20 +324,26 @@ def report_results(db, root=None):
     【锁修复 2026-11-01】先查完、再逐条发 TG（纯网络、不占写锁），最后一个短事务批量标记
     notified——不再「边发边写」，否则一轮通知会把写锁握满整个网络往返。
     """
-    rows = list(db.execute("SELECT id FROM tg_commands WHERE notified IS NULL ORDER BY created LIMIT 10"))
-    done = []
-    for row in rows:
-        command = db.execute("SELECT number,body,status,owner_id FROM messages WHERE id=?",
-                             (row["id"],)).fetchone()
-        if not command or command["status"] not in ("submitted", "failed", "unknown", "delivered", "undelivered"):
-            continue
+    # 只挑已经有结果的：还在排队或短信已删的，不能占满名额、挡住别人的回执。
+    rows = list(db.execute(
+        "SELECT c.id,c.created,m.number,m.body,m.status,m.owner_id FROM tg_commands c JOIN messages m ON m.id=c.id "
+        "WHERE c.notified IS NULL AND m.status IN ('submitted','failed','unknown','delivered','undelivered') "
+        "ORDER BY c.created LIMIT 50"))
+    done, unreachable = [], set()
+    for command in rows:
+        if command["owner_id"] in unreachable:
+            continue      # 这个账号的 bot 这一轮连不上，别一条条等超时
         if command["status"] in ("submitted", "delivered"):
-            send("📤 已提交运营商发送\n接收号码：" + command["number"] + "\n" + command["body"],
+            sent = send("📤 已提交运营商发送\n接收号码：" + command["number"] + "\n" + command["body"],
                  command["owner_id"], root)
         else:
-            send("❌ 短信发送失败或结果不确定\n接收号码：" + command["number"]
+            sent = send("❌ 短信发送失败或结果不确定\n接收号码：" + command["number"]
                  + "\n请确认手机是否收到后再决定重发。", command["owner_id"], root)
-        done.append(row["id"])
+        # Telegram 暂时连不上：留着下一轮再发，满一小时才放弃。
+        if sent or time.time() - command["created"] > RECEIPT_RETRY_SECONDS:
+            done.append(command["id"])
+        if not sent:
+            unreachable.add(command["owner_id"])
     if done:
         stamp = time.time()
         db.executemany("UPDATE tg_commands SET notified=? WHERE id=?",

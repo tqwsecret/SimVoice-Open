@@ -39,7 +39,7 @@ BOARD_FOLDERS = {
     "china": [("780-china", "air780")],
 }
 PLACEHOLDER = re.compile(r"\{\{([A-Za-z0-9_.]+)\}\}")
-LUA_LINE = re.compile(r"^\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*,?\s*(?:--.*)?$")
+LUA_LINE = re.compile(r"""^\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|.+?)\s*,?\s*(?:--.*)?$""")
 LUA_WRAPPERS = re.compile(r"^\s*(?:$|--|local\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*\{\s*\}\s*$|return\b|\}\s*$|[A-Za-z_][A-Za-z0-9_]*\s*=\s*\{\s*$)")
 
 
@@ -109,7 +109,6 @@ def xcconfig(config):
         "SIMVOICE_ROUTE_SUFFIX = %s" % config["site"]["route_domain_suffix"],
         "SIMVOICE_LEGACY_HOST = %s" % config["site"]["legacy_app_host"],
         "SIMVOICE_PRIVACY_EMAIL = %s" % config["site"]["privacy_email"],
-        "SIMVOICE_SIP_PORT = %s" % config["ports"]["sip"],
         # 后台静音音频保活：App Store 审核 2.5.4 不允许，上架构建必须为 NO
         "",
     ])
@@ -162,7 +161,8 @@ def parse_lua_value(raw):
     match = re.fullmatch(r'"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\'', raw)
     if match:
         text = match.group(1) if match.group(1) is not None else match.group(2)
-        return text.replace('\\"', '"').replace("\\'", "'").replace("\\n", "\n").replace("\\\\", "\\")
+        # 一次扫完：先换 \\n 再换 \\\\ 会把「反斜杠 + 字母 n」的密码改坏
+        return re.sub(r"\\(.)", lambda m: "\n" if m.group(1) == "n" else m.group(1), text, flags=re.S)
     return {"__lua__": raw}    # 表达式保持原样
 
 

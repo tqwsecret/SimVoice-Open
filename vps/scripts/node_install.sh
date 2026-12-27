@@ -123,6 +123,10 @@ info "[2/7] 下载 SimVoice"
 if [ -d "$APP_DIR/.git" ]; then
   git -C "$APP_DIR" pull -q
 else
+  # 手工部署的老服务机（没有 .git）不能在这里删掉重装，里面有它自己的配置
+  if [ -f "$APP_DIR/server.py" ] || [ -f "$APP_DIR/node_sync.py" ]; then
+    die "$APP_DIR 里已经有手工部署的 SimVoice，为免删掉它，先停下；确认不要了再把这个目录改名后重跑"
+  fi
   rm -rf "$APP_DIR"
   git clone --depth 1 https://github.com/tqwsecret/SimVoice-Open.git "$APP_DIR"
 fi

@@ -25,7 +25,7 @@ local dtmf_queue = {}
 local function dtmf_send(digit)
     if cc ~= nil and type(cc.sendDtmf) == "function" then
         local called, ok = pcall(cc.sendDtmf, 0, digit, 300)
-        info("DTMF_CC_SENT", digit, tostring(called), tostring(ok))
+        info("DTMF_CC_SENT", tostring(called), tostring(ok))   -- 不记按了哪个键：可能是银行密码，日志会上传
     else
         warn("DTMF_NO_API; firmware has no cc.sendDtmf")
     end
@@ -43,7 +43,7 @@ end)
 local function queue_dtmf(digit)
     if type(digit) ~= "string" or not digit:match("^[0-9A-D*#]$") or #dtmf_queue >= 32 then return end
     dtmf_queue[#dtmf_queue + 1] = digit
-    info("DTMF_QUEUED", digit, #dtmf_queue)
+    info("DTMF_QUEUED", #dtmf_queue)
 end
 
 local WATCHDOG_TICK_MS = 10000
@@ -89,11 +89,16 @@ local function recovery_busy()
     return not ok or (type(transport.busy) == "function" and transport.busy())
 end
 
+-- 计时一律用开机计时，只比较差值：开机后对时会让 os.time() 一下跳好几年，
+-- 刚软重建过 SIP 的板子会以为已经等了很久，白白重启一次。
+local function seconds_since(ticks) return math.floor((mcu.ticks() - ticks) / 1000) end
+
 local function clear_stuck_closing()
     if cellular == "closing" or signaling == "closing" then
-        closing_since = closing_since or os.time()
-        if os.time() - closing_since < 15 then return end
+        closing_since = closing_since or mcu.ticks()
+        if seconds_since(closing_since) < 15 then return end
         warn("STUCK_CLOSING_RESET", cellular, signaling)
+        if cellular == "closing" then report_outbound("ended") end   -- 挂断事件丢了：App 里那条去电别一直停在通话中
         cellular, signaling = "idle", "idle"
         closing_since = nil
         return
@@ -110,7 +115,7 @@ local function sip_watchdog()
     end
     local now = os.time()
     if soft_recovered_at then
-        if now - soft_recovered_at < WATCHDOG_REBOOT_SECONDS then return end
+        if seconds_since(soft_recovered_at) < WATCHDOG_REBOOT_SECONDS then return end
         local last = 0
         pcall(function()
             local value = fskv and fskv.get("sip_wd_reboot")
@@ -118,12 +123,12 @@ local function sip_watchdog()
         end)
         if now - last < WATCHDOG_REBOOT_INTERVAL then
             warn("SIP_WATCHDOG", "reboot rate-limited; retry soft restart")
-            soft_recovered_at = now
+            soft_recovered_at = mcu.ticks()
             if invoke(sip.stop) then invoke(sip.start) end
             return
         end
         pcall(function() if fskv then fskv.set("sip_wd_reboot", now) end end)
-        warn("SIP_WATCHDOG", "soft recovery failed", now - soft_recovered_at, "s; rebooting")
+        warn("SIP_WATCHDOG", "soft recovery failed", seconds_since(soft_recovered_at), "s; rebooting")
         -- 重启也要先停领短信任务、等进行中的 poll 处理完（主控领出的任务不会重发）。
         sys.taskInit(function()
             sys.wait(3000)
@@ -136,10 +141,10 @@ local function sip_watchdog()
         end)
         return false
     end
-    reg_lost_at = reg_lost_at or now
-    if now - reg_lost_at < WATCHDOG_RETRY_SECONDS then return end
-    warn("SIP_WATCHDOG", "registered lost", now - reg_lost_at, "s with IP up; soft restart SIP")
-    reg_lost_at, soft_recovered_at = nil, now
+    reg_lost_at = reg_lost_at or mcu.ticks()
+    if seconds_since(reg_lost_at) < WATCHDOG_RETRY_SECONDS then return end
+    warn("SIP_WATCHDOG", "registered lost", seconds_since(reg_lost_at), "s with IP up; soft restart SIP")
+    reg_lost_at, soft_recovered_at = nil, mcu.ticks()
     if invoke(sip.stop) then invoke(sip.start) end
 end
 
@@ -159,10 +164,6 @@ local function schedule_watchdog()
 end
 function M.busy()
     return cellular ~= "idle" or signaling ~= "idle"
-end
-function M.getState()
-    return {initialized=initialized, registered=registered, cellular=cellular,
-        sip=signaling, audio_started=audio_started}
 end
 local function hang_sip()
     if sip and signaling ~= "idle" and signaling ~= "closing" then
@@ -460,7 +461,7 @@ local function on_sip(event, action, data)
         end
     elseif event == "dtmf" then
         if action == "rx" and M.busy() and type(data) == "table" then
-            info("DTMF_RX", data.digit)
+            info("DTMF_RX")
             queue_dtmf(data.digit)
         end
     elseif event == "media" and action == "ready" then

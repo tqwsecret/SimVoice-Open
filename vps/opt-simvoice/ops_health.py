@@ -5,7 +5,7 @@
 设备在通话中不发心跳，所以最新通话状态是 ringing/answered 且未超 6 小时时，不判离线。
 阈值可通过环境变量覆盖：
   SIMVOICE_OPS_OFFLINE_SECONDS   设备离线判定秒数，默认 600
-  SIMVOICE_OPS_CALL_GRACE        通话中豁免秒数，默认 21600
+  SIMVOICE_OPS_CALL_GRACE_SECONDS 通话中豁免秒数，默认 21600
   SIMVOICE_OPS_DISK_PERCENT      磁盘告警百分比，默认 90
 """
 import fcntl
@@ -18,7 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from site_config import SITE, require_configured
@@ -230,6 +230,8 @@ def main():
     if alerts:
         if not send_telegram("⚠️ SimVoice 运维告警\n" + "\n".join(alerts)):
             return 1
+        # 告警已送达：先记下来，后面的恢复通知没发出去也不会把同一条告警再发一遍。
+        save_state({**previous, **current})
     if recoveries:
         if not send_telegram("✅ SimVoice 已恢复\n" + "\n".join(recoveries)):
             return 1

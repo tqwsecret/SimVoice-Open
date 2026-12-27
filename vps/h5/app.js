@@ -7,7 +7,7 @@
 (() => {
   "use strict";
 
-  const WEB_VERSION = "20261226a";
+  const WEB_VERSION = "20261226b";
   const POLL_MS = 10000;   // 新短信和通话最多延迟约 10 秒；后台标签页可能被浏览器放慢
 
   const $ = (id) => document.getElementById(id);
@@ -94,6 +94,7 @@
     unread: 0,
     callCursor: 0,
     callsLoaded: false,
+    deletionCursor: null,    // null = 还没定起点
     announcedCalls: new Set(),
     missed: 0,
     openKey: "",
@@ -180,11 +181,36 @@
     if (country && country[1] === "86" && /^\+86[1-9][0-9]{4,14}$/.test(value)) value = value.slice(3);
     return value;
   }
+  // 同一个号码的几种写法（带不带国家码）都能对上备注名，规则和 App 的 PhoneKey 相同。
+  function phoneKeys(raw, loose = false) {
+    const text = String(raw || "").trim();
+    if (!text || !/^[0-9+ \-().\u00a0]+$/.test(text)) return [text];
+    const d = digitsOf(text);
+    if (!d) return [text];
+    if (text.startsWith("+")) return ["+" + d];
+    if (d.startsWith("00") && d.length > 9) return ["+" + d.slice(2)];
+    if (/^861[3-9][0-9]{9}$/.test(d)) return ["+" + d];
+    const list = [d];
+    if (/^[2-9][0-9]{9}$/.test(d)) list.push("+1" + d, "+86" + d);
+    else if (/^0[1-9][0-9]{8,10}$/.test(d)) list.push("+86" + d.slice(1));
+    else if (d.length >= 9 && d.length <= 12 && !d.startsWith("0")) list.push("+86" + d);
+    if (/^1[2-9][0-9]{9}$/.test(d) && (loose || !/^1[3-9]/.test(d))) list.push("+" + d);
+    return list;
+  }
+  let contactIndex = { source: null, names: new Map() };
   function contactName(number) {
-    const digits = digitsOf(number);
-    const found = S.contacts.find((item) => item.number === number)
-      || (digits ? S.contacts.find((item) => digitsOf(item.number) === digits) : null);
-    return found ? found.name : "";
+    if (contactIndex.source !== S.contacts) {
+      const names = new Map();
+      const plus = (item) => String(item.number || "").startsWith("+");
+      // 写了国家码的最准，先登记；没写的再补，不覆盖。
+      for (const item of [...S.contacts.filter(plus), ...S.contacts.filter((row) => !plus(row))]) {
+        if (!item.name) continue;
+        for (const key of phoneKeys(item.number, true)) if (!names.has(key)) names.set(key, item.name);
+      }
+      contactIndex = { source: S.contacts, names };
+    }
+    for (const key of phoneKeys(number)) if (contactIndex.names.has(key)) return contactIndex.names.get(key);
+    return "";
   }
   const nameOf = (number, deviceId) => contactName(number) || displayNumber(number, deviceId) || "未知号码";
   const initial = (text) => (Array.from(String(text || "").trim())[0] || "#").toUpperCase();
@@ -433,7 +459,7 @@
     S.voiceBlobs.clear();
     Object.assign(S, {
       token: "", email: "", role: "", messages: [], calls: [], contacts: [], devices: [], recordings: [], prefs: null,
-      web: null, seenMessages: null, unread: 0, callCursor: 0, callsLoaded: false, announcedCalls: new Set(), missed: 0,
+      web: null, seenMessages: null, unread: 0, callCursor: 0, callsLoaded: false, deletionCursor: null, announcedCalls: new Set(), missed: 0,
       openKey: "", openVoice: "", deletionPurgeAt: null, tab: "messages", dial: "",
     });
     S.drafts.clear();
@@ -449,6 +475,8 @@
     const saved = recall("xdv_web_device");
     S.activeDevice = saved ? Number(saved) || null : null;
 
+    await initDeletionCursor();
+    if (!S.token) return;
     const [me, messages, , contacts, devices, prefs, recordings] = await Promise.allSettled([
       api("/v1/auth/me"),
       api("/v1/messages"),
@@ -486,6 +514,39 @@
     S.pollTimer = setInterval(pollFast, POLL_MS);
   }
 
+  // 通话是增量拉的：别处删掉的通话、被移除设备的通话，要靠删除记录拿掉，否则页面不刷新就一直在。
+  // 先记下现在的位置再读通话，之后只处理新的删除。
+  async function initDeletionCursor() {
+    try {
+      let after = 0;
+      for (let page = 0; page < 50; page += 1) {
+        const data = await api(`/v1/deletions?after=${after}`);
+        after = data.cursor;
+        if (!data.more) break;
+      }
+      S.deletionCursor = after;
+    } catch (_) {
+      S.deletionCursor = null;
+    }
+  }
+  async function syncDeletions() {
+    const reload = async () => { S.calls = []; S.callCursor = 0; await loadCalls(); renderCalls(); };
+    if (S.deletionCursor === null) {   // 打开时没拿到起点：补上，并把通话重新读一遍
+      await initDeletionCursor();
+      if (S.deletionCursor !== null) await reload();
+      return;
+    }
+    for (let page = 0; page < 10; page += 1) {
+      const data = await api(`/v1/deletions?after=${S.deletionCursor}`);
+      const items = data.items || [];
+      const gone = new Set(items.filter((item) => item.kind === "call").map((item) => item.ref));
+      if (gone.size) { S.calls = S.calls.filter((call) => !gone.has(call.id)); renderCalls(); }
+      if (data.reset || items.some((item) => item.kind === "device_data")) await reload();
+      S.deletionCursor = data.cursor;
+      if (!data.more) break;
+    }
+  }
+
   async function loadVoiceAccount() {
     const token = S.token;
     try {
@@ -517,12 +578,15 @@
       const [devices, recordings, contacts] = await Promise.all([
         api("/v1/devices"), api("/v1/recordings").catch(() => S.recordings), api("/v1/contacts"),
       ]);
+      const openRow = JSON.stringify(S.recordings.find((item) => item.id === S.openVoice) || null);
       S.devices = devices.items || S.devices;
       S.recordings = recordings || [];
       S.contacts = contacts.items || S.contacts;
       renderLists();
       renderNav();
-      if (S.openVoice) renderVoiceDetail();
+      // 内容没变就不重画：重画会把看到一半的转写滚回顶部。
+      if (S.openVoice && JSON.stringify(S.recordings.find((item) => item.id === S.openVoice) || null) !== openRow) renderVoiceDetail();
+      await syncDeletions();
       const top = sheets[sheets.length - 1];
       if (top && top.autoRefresh && !top.node.contains(document.activeElement)) top.render();
       if (!S.web && S.callPhase === "idle") {   // 打开页面时没拿到语音账号：网络恢复后自动补上
@@ -1150,6 +1214,7 @@
     const country = COUNTRIES[device ? String(device.mcc || "") : ""];
     if (!country) return "";
     const home = country[1];
+    if (home === "86" && /^861[3-9][0-9]{9}$/.test(digits)) return "+" + digits;   // 漏了「+」但已经带国家码
     const idd = home === "1" ? ["011"] : (home === "61" ? ["0011", "00"] : ["00"]);
     for (const prefix of idd) {
       if (digits.startsWith(prefix) && digits.length > prefix.length + 6) {
@@ -1558,12 +1623,30 @@
       title: "设置",
       render(body, current) {
         current.autoRefresh = true;
+        // 页面会自动重画（30 秒一次、读到新状态时）：这几项改了还没保存的，重画后放回去。
+        const kept = [...body.querySelectorAll("[data-edited]")].map((node) =>
+          [node.id, node.type === "checkbox" ? node.checked : node.value, node.dataset.edited]);
         renderSettings(body, current);
+        const shown = String((currentDevice() || {}).id || "");
+        for (const id of ["st-net-mode", "st-net-cell", "st-wifi-ssid", "st-wifi-password", "st-notify-app", "st-retention"]) {
+          const node = $(id);
+          if (!node) continue;
+          const owner = id === "st-notify-app" || id === "st-retention" ? "prefs" : shown;
+          const saved = kept.find((item) => item[0] === id && item[2] === owner);
+          if (saved) {
+            if (node.type === "checkbox") node.checked = saved[1]; else node.value = saved[1];
+            node.dataset.edited = owner;
+          }
+          node.addEventListener("input", () => { node.dataset.edited = owner; });
+        }
       },
     });
     api("/v1/auth/me").then((me) => { S.deletionPurgeAt = me.deletion_purge_at || null; sheet.render(); }).catch(() => {});
     api("/v1/settings").then((prefs) => { S.prefs = prefs; sheet.render(); }).catch(() => {});
   }
+
+  // 已经保存成功的项不用再保留。
+  const clearEdited = (...ids) => { for (const id of ids) { const node = $(id); if (node) delete node.dataset.edited; } };
 
   function renderSettings(body, sheet) {
     const device = currentDevice();
@@ -1638,12 +1721,12 @@
           ` : field("WiFi 名称", "这台设备没有 WiFi。")}
           ${field("固件版本", esc(device.version || "未上报"))}
           <div class="note-cell">上网方式</div>
-          ${netForm.loaded && netForm.info && netForm.info.supported ? `
+          ${netForm.id === device.id && netForm.loaded && netForm.info && netForm.info.supported ? `
             ${select("st-net-mode", "主用线路", NET_MODES.filter(([v]) => v !== "wifi" || netForm.info.has_wifi), (netForm.info.state || {}).mode || "auto")}
             ${select("st-net-cell", "这张卡的 4G 上网", CELL_MODES, ((netForm.info.state || {}).cell === "forbid" ? "off" : (netForm.info.state || {}).cell) || "allow")}
             <button class="cell btn" type="button" id="st-net-save">保存上网方式</button>
             ${netForm.info.command ? `<div class="note-cell" style="padding-top:0">${esc(netCommandText(netForm.info.command))}</div>` : ""}`
-            : `<div class="note-cell">${esc(netForm.error || (netForm.loaded ? "这台设备的脚本还不支持切换上网方式，请先更新" : "正在读取…"))}</div>`}
+            : `<div class="note-cell">${esc(netForm.id !== device.id ? "正在读取…" : netForm.error || (netForm.loaded ? "这台设备的脚本还不支持切换上网方式，请先更新" : "正在读取…"))}</div>`}
           <div class="note-cell">诊断日志</div>
           ${select("st-log-minutes", "上传诊断日志", [[-1, "不改"], [0, "关闭"], [30, "30 分钟"], [120, "2 小时"], [1440, "24 小时"]], -1)}
           <div class="pair"><button type="button" id="st-log-now">立即上传一次</button><button type="button" id="st-log-view">查看日志</button></div>
@@ -1679,7 +1762,7 @@
             }
             return note ? `<div class="note-cell" id="st-quiet-note">${esc(note)}</div>` : `<div class="note-cell" id="st-quiet-note" hidden></div>`;
           })()}
-          <button class="cell btn" type="button" id="st-quiet-save" ${quietForm.error || !quietForm.loaded ? "disabled" : ""}>保存静音 / 关机设置</button>
+          <button class="cell btn" type="button" id="st-quiet-save" ${quietForm.error || !quietForm.loaded || quietForm.id !== device.id ? "disabled" : ""}>保存静音 / 关机设置</button>
           ${S.devices.length > 1 ? '<button class="cell btn" type="button" id="st-rename">重命名这台 SIM</button>' : ""}
           <div class="note-cell">设备管理</div>
           <button class="cell btn" type="button" id="st-transfer">转让给另一个账户</button>
@@ -1721,6 +1804,7 @@
       logout();
     });
     bind("#st-reconnect", async () => {
+      if (S.callPhase !== "idle") { toast("通话结束后再重连"); return; }   // 重连会把正在打的电话断掉
       await refreshSlow();
       await loadVoiceAccount();
       if (!S.token) return;
@@ -1768,6 +1852,7 @@
           const payload = { ssid: ssid.value };
           if (password) payload.password = password;
           await post(`/v1/devices/${device.id}/wifi`, payload);
+          clearEdited("st-wifi-ssid", "st-wifi-password");
           await reloadDevices();
           sheet.render();
         } catch (error) {
@@ -1892,6 +1977,7 @@
       if (cell === "off" && !await confirmBox("关闭这张卡的 4G 上网？", "关闭后板子只用 Wi‑Fi 或电脑桥接上网；它们都断了板子会离线。", "关闭", true)) return;
       try {
         await post(`/v1/devices/${device.id}/network`, { mode, cell });
+        clearEdited("st-net-mode", "st-net-cell");
         toast("已发给板子，等它确认");
         await loadNetwork(device, sheet, true);
         setTimeout(() => loadNetwork(device, sheet, true), 8000);
@@ -1984,6 +2070,7 @@
       });
       try {
         S.prefs = await post("/v1/settings", next);
+        clearEdited("st-notify-app", "st-retention");
         alertBox({ title: "已保存", message: "服务器已确认：设置已生效" });
       } catch (error) {
         alertBox({ title: "保存失败", message: error.message });
@@ -2423,7 +2510,11 @@
       const reason = event && event.cause ? String(event.cause) : "通话失败";
       // 对方挂断，或 App、别的网页先接了：这不是错误，未接提醒由通话记录负责。
       if (S.callPhase === "incoming" && /cancel/i.test(reason)) { closeCall(); return; }
-      toast(reason === "Busy" ? "对方忙" : "无法接通（" + reason + "）");
+      // 自己取消拨号或拒接，也不是错误。
+      if (event && event.originator === "local" && (reason === "Canceled" || reason === "Rejected")) { closeCall(); return; }
+      toast(reason === "Busy" ? "对方忙"
+        : reason === "User Denied Media Access" ? "用不了麦克风，请在浏览器的网站设置里允许"
+          : "无法接通（" + reason + "）");
       closeCall();
     });
   }
@@ -2501,7 +2592,7 @@
     S.session = session;
     S.callStartedAt = Date.now();
     hookSession(session);
-    showCallOverlay("incoming", session.remote_identity && session.remote_identity.uri ? session.remote_identity.uri.user : "");
+    showCallOverlay("incoming", stripDevicePrefix(session.remote_identity && session.remote_identity.uri ? session.remote_identity.uri.user : ""));
     $("call-state").textContent = "来电";
     armCallWatchdog();
     if (!pageIsWatched()) showNotification("来电", nameOf(S.remoteNumber), "call-" + S.callStartedAt);
@@ -2574,9 +2665,11 @@
   }
 
   function hangup() {
-    if (!S.session) { closeCall(); return; }
-    try { S.session.terminate(); } catch (_) {}
-    setTimeout(() => { if (S.callPhase !== "idle") closeCall(); }, 800);
+    const session = S.session;
+    if (!session) { closeCall(); return; }
+    try { session.terminate(); } catch (_) {}
+    // 只收这一通：0.8 秒内可能又来了新的电话。
+    setTimeout(() => { if (S.session === session) closeCall(); }, 800);
   }
 
   function toggleMute() {

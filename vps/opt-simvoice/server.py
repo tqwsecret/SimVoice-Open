@@ -145,8 +145,10 @@ def normalize_sms_number(raw, mcc):
     """
     if not isinstance(raw, str):
         return None
-    text = raw.strip()
-    if not text:
+    text = raw.strip().replace("（", "(").replace("）", ")")
+    # 只允许数字、开头的 + 和分隔符：有字母或别的字符就拒绝，不能悄悄删掉后发给另一个号码
+    #（1800FLOWERS 以前会变成短号 1800）。
+    if not re.fullmatch(r"\+?[0-9()\-.\s]+", text):
         return None
     if text.startswith("+"):
         digits = re.sub(r"[^0-9]", "", text)
@@ -161,6 +163,9 @@ def normalize_sms_number(raw, mcc):
         code = COUNTRY_CODE_BY_MCC.get(str(mcc or ""))
         if not code:
             return None
+        # 不带 + 但已经写了国家码的（大陆 8613800138000、北美 19295550105）：只补 +，不能再加一遍国家码。
+        if re.fullmatch(r"861[3-9][0-9]{9}" if code == "86" else r"1[2-9][0-9]{9}" if code == "1" else r"(?!)", digits):
+            return "+" + digits
         # 服务号 / 短号（10010、95588、106…、北美 5–6 位短码）不是 E.164，原样交给卡发：
         # 补成 +8610010 后，App 里会和来信的 10010 分成两个对话（2026-12-02 用户反馈）。
         if 3 <= len(digits) <= 6 or (code == "86" and not re.fullmatch(r"1[3-9][0-9]{9}|0[0-9]{9,11}", digits)):
@@ -983,8 +988,13 @@ def store_egress(db, device, ip, now=None):
     if row and row["egress_ip"] == ip and row["egress_at"] and now - row["egress_at"] < EGRESS_REFRESH:
         return
     info = ip_isp.lookup(ip)
-    if info is None and ip.count(".") != 3:
-        return          # IPv6 / 内网地址：不覆盖已有的记录
+    if info is None:
+        try:
+            address = ipaddress.ip_address(ip)
+        except ValueError:
+            return
+        if address.version != 4 or not address.is_global:
+            return      # IPv6 / 内网地址：不覆盖已有的记录
     db.execute("UPDATE device SET egress_ip=?, egress_asn=?, egress_cc=?, egress_name=?, egress_at=? WHERE id=?",
                (ip, info["asn"] if info else None, info["cc"] if info else None,
                 info["name"] if info else None, now, device))
@@ -2217,9 +2227,9 @@ def adopt_new_imei(db, imei, owner_id=None, device_key_hash=None):
             db.execute("UPDATE device SET device_key_hash=? WHERE id=1 AND "
                        "(device_key_hash IS NULL OR device_key_hash='')", (device_key_hash,))
         return 1
-    created = db.execute("INSERT INTO device(capabilities, created_at, seen, imei, claimed, owner_id, device_key_hash) "
-                         "VALUES(?,?,?,?,0,NULL,?)",
-                         (DEFAULT_CAPABILITIES, datetime.now(timezone.utc).isoformat(), time.time(), imei,
+    created = db.execute("INSERT INTO device(id, capabilities, created_at, seen, imei, claimed, owner_id, device_key_hash) "
+                         "VALUES(?,?,?,?,?,0,NULL,?)",
+                         (device_admin.next_device_id(db), DEFAULT_CAPABILITIES, datetime.now(timezone.utc).isoformat(), time.time(), imei,
                           device_key_hash or None))
     apply_device_defaults(db, created.lastrowid, DEFAULT_CAPABILITIES)
     return created.lastrowid
@@ -4405,6 +4415,9 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         if row:   # 不是自己的（别人的、共享给我的）什么都不动，不能把机主的同步记录删掉
                             _delete_rows(db, "call_changes", "id", [ident])
                             db.execute("DELETE FROM calls WHERE id=? AND owner_id=?", (ident, self.user_id))
+                            # 通话是增量同步的：不记这一条，另一台手机和网页上会一直留着。
+                            db.execute("INSERT INTO deletions(owner_id,kind,ref,at) VALUES(?,?,?,?)",
+                                       (self.user_id, "call", ident, time.time()))
                         db.commit()
                         self.reply(200, dict(ok=True, deleted=1 if row else 0))
                         return
@@ -4414,6 +4427,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                             self.reply(503, {}); return
                         if not self.owns_recording(retry[1]):
                             self.reply(404, {}); return
+                        db.commit()   # 放开主库写锁：下面只动语音库和文件
                         transcription.retry(voice_root,retry[1])
                         self.reply(200,dict(ok=True)); return
                     match = re.fullmatch(r'/v1/recordings/([0-9a-f]{32})/delete', self.path)
@@ -4422,6 +4436,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                             self.reply(503, {}); return
                         if not self.owns_recording(match[1]):
                             self.reply(404, {}); return
+                        db.commit()
                         voice_storage.delete(voice_root,match[1])
                         self.reply(200,dict(ok=True)); return
                     if self.path == "/v1/messages":
@@ -4467,8 +4482,10 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                     elif self.path == "/v1/telegram/token":
                         self.telegram_token(db)
                     elif self.path == "/v1/telegram/test":
+                        db.commit()   # 要连外网：先放开主库写锁，网络慢时不能挡住全站写入
                         self.telegram_test()
                     elif self.path.startswith("/v1/notify/channels/"):
+                        db.commit()   # 同上：测试发送要连外网
                         self.notify_channel_action(data)
                     elif self.path == "/v1/settings":
                         if set(data) != set(DEFAULTS):
@@ -4641,9 +4658,9 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         # device_id 才能算「9<设备号>」前缀）：带语音能力的网关分配 SIP 端点与密码；
                         # 纯短信网关不分配（不必注册 SIP）。
                         token_value = uuid.uuid4().hex + uuid.uuid4().hex   # 64 位十六进制，远超 32 字下限
-                        cursor = db.execute("INSERT INTO device(name,location,capabilities,created_at,seen,token,claimed,owner_id) "
-                                            "VALUES(?,?,?,?,?,?,?,?)",
-                                            (name.strip(), location.strip(), ",".join(caps),
+                        cursor = db.execute("INSERT INTO device(id,name,location,capabilities,created_at,seen,token,claimed,owner_id) "
+                                            "VALUES(?,?,?,?,?,?,?,?,?)",
+                                            (device_admin.next_device_id(db), name.strip(), location.strip(), ",".join(caps),
                                              datetime.now(timezone.utc).isoformat(), 0, token_value, 1,
                                              self.user_id))
                         device_id = cursor.lastrowid
@@ -5532,7 +5549,8 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 if not isinstance(ident, str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,100}", ident):
                     raise ValueError()
                 if self.user_id is not None and device_wants_relay(db, data, device):
-                    enqueue_telegram(voice_root, "device:" + ident,
+                    # 编号里带设备号：板子用开机时间当编号，两台同一秒开机不能互相吞掉通知。
+                    enqueue_telegram(voice_root, ("device:" if device == 1 else "device:%d:" % device) + ident,
                                      keepalive_telegram_text(tag, data, relay_gateway(db, device)),
                                      self.user_id)
                 self.reply(200, dict(ok=True))

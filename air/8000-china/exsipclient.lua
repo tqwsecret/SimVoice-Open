@@ -141,7 +141,7 @@ local function cseq_number(cseq)
         return nil
     end
     local n = cseq:match("^(%d+)")
-    return n and tonumber(n) or nil
+    return n and math.tointeger(tonumber(n)) or nil   -- 大到不是整数的当没有：后面拼 BYE 用 %d 会报错重启
 end
 
 -- 从 `CSeq` 头中提取方法名，例如 REGISTER / INVITE / BYE。
@@ -1329,7 +1329,7 @@ local function sip_task(opts)
         end
         tx.timeout_timer = sys.timerStart(function()
             if state.dtmf_tx == tx then
-                log.warn("sip", "INFO DTMF timeout", tx.digit)
+                log.warn("sip", "INFO DTMF timeout")
                 fail_dtmf("timeout", 408)
             end
         end, state.dtmf_timeout)
@@ -1376,7 +1376,7 @@ local function sip_task(opts)
         }
         state.dtmf_tx = tx
         start_dtmf_timeout(tx)
-        log.info("sip", "send INFO DTMF", digit, "index", sequence.index)
+        log.info("sip", "send INFO DTMF", "index", sequence.index)
         net_send(build_info(state, dialog, tx))
     end
 
@@ -1807,9 +1807,9 @@ local function sip_task(opts)
                 if digit then
                     digit = digit:upper()
                     emit_dtmf("rx", { digit = digit, call_id = req_headers["call-id"] })
-                    log.info("sip", "dtmf rx", digit)
+                    log.info("sip", "dtmf rx")
                 else
-                    log.warn("sip", "dtmf INFO without Signal", tostring(body))
+                    log.warn("sip", "dtmf INFO without Signal", #(body or ""))
                 end
             end
 
@@ -2197,6 +2197,7 @@ local function sip_task(opts)
 
                 local code, reason = parse_status(head)
                 log.info("sip", "resp", code or "?", reason or "?", "from", rip, remote_port or 0)
+                if not code then return end   -- 不是请求也不是回应（残缺或乱发的包）：丢掉，不能让它报错重启板子
                 if state.debug_sip_response then
                     log.info("sip", "response raw\r\n" .. head .. "\r\n\r\n" .. (body or ""))
                 end

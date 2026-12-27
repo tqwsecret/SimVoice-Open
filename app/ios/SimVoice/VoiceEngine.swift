@@ -16,8 +16,6 @@ enum SiteConfig {
     static let routeSuffix = value("SimVoiceRouteSuffix")
     static let legacyHost = value("SimVoiceLegacyHost")
     static let privacyEmail = value("SimVoicePrivacyEmail")
-    static let sipPort = Int(value("SimVoiceSipPort")) ?? 5080
-    /// 是否允许后台静音音频保活。App Store 构建为 false（审核 2.5.4），这时后台来电只靠 VoIP 推送。
 }
 
 /// 通话凭据：账号的 WebRTC 端点（服务器 /v1/voice/account 的 web 字段）。
@@ -109,7 +107,7 @@ enum DialPlan {
         "460": Country(zh: "中国大陆", en: "Mainland China", code: "86"),
         "461": Country(zh: "中国大陆", en: "Mainland China", code: "86"),
         "454": Country(zh: "香港", en: "Hong Kong", code: "852"),
-        "455": Country(zh: "香港", en: "Hong Kong", code: "852"),
+        "455": Country(zh: "澳门", en: "Macau", code: "853"),
         "466": Country(zh: "台湾", en: "Taiwan", code: "886"),
         "440": Country(zh: "日本", en: "Japan", code: "81"),
         "441": Country(zh: "日本", en: "Japan", code: "81"),
@@ -145,6 +143,8 @@ enum DialPlan {
         guard !digits.isEmpty else { return nil }
         if hasPlus { return e164("+" + digits) }
         guard let home = country(mcc: mcc) else { return nil }
+        // 大陆手机号写成 8613800138000（漏了「+」）：已经带国家码，别再补一次 86。
+        if home.code == "86", digits.range(of: "^861[3-9][0-9]{9}$", options: .regularExpression) != nil { return "+" + digits }
         // ② 国际冠码：北美 011、澳洲 0011、其余 00。长的先试，否则 "0011…" 会被 "00" 多切一位。
         let idd = home.code == "1" ? ["011"] : (home.code == "61" ? ["0011", "00"] : ["00"])
         for prefix in idd where digits.hasPrefix(prefix) && digits.count > prefix.count + 6 {
@@ -237,6 +237,8 @@ struct VoiceHistory: Codable, Identifiable {
     @Published private(set) var speaker = false
     /// 用户想不想开外放（拨号还没接通时就能点）。系统激活音频、接通时都按它重新设置。
     private var wantSpeaker = false
+    /// 正在领取通话凭据。单独记：和 operationPending 共用的话，这几秒里点接听会被直接忽略。
+    private var provisioning = false
     @Published private(set) var history: [VoiceHistory] = []
     @Published var notice = ""
     @Published var digits = ""
@@ -353,6 +355,7 @@ struct VoiceHistory: Codable, Identifiable {
         declinedPush = nil
         pushIncoming = (number, id, device)
         pushAnswered = false
+        resetCallControls()
         prepareSIPForIncoming()
         refreshStaleCredentials()
         remoteNumber = DialPlan.display(number, mcc: simMCC)
@@ -539,9 +542,9 @@ struct VoiceHistory: Codable, Identifiable {
     }
 
     func provision(using store: Store) async {
-        guard !hasCall, !operationPending else { return }
-        operationPending = true
-        defer { operationPending = false }
+        guard !provisioning, !hasCall, !operationPending else { return }
+        provisioning = true
+        defer { provisioning = false }
         useAccount(store.email)
         let expectedToken = store.token
         let expectedEmail = store.email
@@ -610,6 +613,8 @@ struct VoiceHistory: Codable, Identifiable {
         // 只是 TURN 短期凭据更新：不断开注册，下一通电话用新的。
         if let credentials, credentials.sameIdentity(value), !uas.isEmpty {
             self.credentials = value
+            // 之前被拒绝（403）过就停住了：刚领了新凭据，再注册一次。
+            if !registered, foreground { setRegistration(true) }
             return
         }
         guard !hasCall else { return }
@@ -640,8 +645,9 @@ struct VoiceHistory: Codable, Identifiable {
         if ok {
             connectingTask?.cancel(); connectingTask = nil
             registrationText = "通话已连接"
-        } else if text.hasPrefix("注册失败") {
+        } else if text.hasPrefix("注册") {   // 「注册失败」「注册被拒绝（403）」
             connectingTask?.cancel(); connectingTask = nil
+            if text.hasPrefix("注册被拒绝") { credentials?.fetchedAt = .distantPast }   // 密码作废了：让根视图马上重新领取
             registrationText = "注册失败，请检查网络或重新启用"
         } else if text == "通话未连接" {
             // 主动注销（退到后台、退出登录）：不是「正在连接」
@@ -751,6 +757,7 @@ struct VoiceHistory: Codable, Identifiable {
         dialAttempt = attempt
         do {
             hasCall = true
+            resetCallControls()
             remoteNumber = echo ? "600 · 回声测试" : number
             callText = "正在拨号"
             notice = ""
@@ -758,6 +765,7 @@ struct VoiceHistory: Codable, Identifiable {
             guard hasCall, dialAttempt == attempt else { return }
             let media = try CallMedia(ice: ice)
             self.media = media
+            media.muted = muted   // 建媒体之前就点了静音
             let offer = try await media.makeOffer()
             guard self.media === media, hasCall, dialAttempt == attempt else { media.close(); return }
             var headers: [(String, String)] = []
@@ -793,6 +801,7 @@ struct VoiceHistory: Codable, Identifiable {
         }
         refreshStaleCredentials()
         let pending = pushIncoming
+        if pending == nil { resetCallControls() }
         let number = (pending?.number.isEmpty == false) ? (pending?.number ?? "") : DialPlan.stripDevicePrefix(newCall.remoteUser)
         adopt(newCall, displayNumber: DialPlan.display(number, mcc: simMCC), historyNumber: number,
               device: pending?.device)
@@ -821,7 +830,7 @@ struct VoiceHistory: Codable, Identifiable {
         remoteNumber = displayNumber
         record = VoiceHistory(id: UUID(), number: historyNumber, incoming: incoming, started: Date(),
                               result: "未接通", device: device)
-        muted = false; speaker = false; wantSpeaker = false; answered = false
+        answered = false   // 静音 / 外放不在这里复位：拨号准备那几秒用户可能已经点过
         notice = ""; callStartedAt = nil
         value.onEvent = { [weak self, weak value] event in
             guard let self, let value, self.call === value else { return }
@@ -972,10 +981,12 @@ struct VoiceHistory: Codable, Identifiable {
     }
 
     private func applyMuted(_ value: Bool) {
-        guard let media else { return }
-        media.muted = value
+        guard inCall else { return }
+        media?.muted = value
         muted = value
     }
+    /// 新的一通开始时复位静音和外放。
+    private func resetCallControls() { muted = false; speaker = false; wantSpeaker = false }
     /// 提示只显示 8 秒就自动消失，避免「通话已结束」这类状态永远挂在界面上。
     private func flash(_ text: String) {
         notice = text
@@ -1003,6 +1014,7 @@ struct VoiceHistory: Codable, Identifiable {
         do {
             let media = try CallMedia(ice: ice)
             self.media = media
+            media.muted = muted   // 建媒体之前就点了静音
             let sdp = try await media.answer(offer: current.remoteOffer)
             guard call === current, current.state == .early else { media.close(); return }
             current.accept(sdp: sdp)
@@ -1025,7 +1037,9 @@ struct VoiceHistory: Codable, Identifiable {
                 dialAttempt = nil
                 media?.close(); media = nil
                 hasCall = false; callText = ""; remoteNumber = ""; pendingDial = nil
+                resetCallControls()
                 CallKitManager.shared.reportEnded()
+                if !foreground { setRegistration(false) }   // 退到后台期间收掉的：和正常结束一样注销
             }
             return
         }
@@ -1035,7 +1049,7 @@ struct VoiceHistory: Codable, Identifiable {
     func toggleMute() { applyMuted(!muted) }
     private func syncAudioRoute() {
         let onSpeaker = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .builtInSpeaker }
-        if hasCall && !answered && wantSpeaker && !onSpeaker {
+        if inCall && !answered && wantSpeaker && !onSpeaker {
             // 还在拨号、音频会话可能还没被系统激活：按钮先显示「已开」，激活 / 接通时再真正切过去。
             speaker = true
             return
@@ -1044,7 +1058,7 @@ struct VoiceHistory: Codable, Identifiable {
     }
     /// 系统激活通话音频后（CallKit didActivate 会把输出复位成听筒）按用户的选择重新设一次外放。
     func reapplySpeakerChoice() {
-        guard hasCall, wantSpeaker else { syncAudioRoute(); return }
+        guard inCall, wantSpeaker else { syncAudioRoute(); return }
         selectOutput(speaker: true)
     }
     /// 听筒 / 扬声器切换（经 RTCAudioSession 加锁，避免和 WebRTC 抢音频会话）。
@@ -1090,16 +1104,10 @@ struct VoiceHistory: Codable, Identifiable {
         guard answered, let media, !digit.isEmpty else { return }
         media.sendDtmf(digit)
     }
-    /// 删除本机通话历史：按 id 精确删；合并行再按号码后 10 位 + 时间接近兜底。
-    func removeHistory(id: String, number: String, date: Date?, device: Int?) {
-        let digits = String(number.filter(\.isNumber).suffix(10))
-        history.removeAll { item in
-            if item.id.uuidString == id { return true }
-            guard let date, abs(item.started.timeIntervalSince(date)) < 120 else { return false }
-            guard String(item.number.filter(\.isNumber).suffix(10)) == digits else { return false }
-            if let device, let itemDevice = item.device, itemDevice != device { return false }
-            return true
-        }
+    /// 删除本机通话历史：只按 id 删（和服务器合并的行用的就是本机 id）。
+    /// 不能再按「号码 + 时间接近」猜：两分钟内连打两次，删一条会把另一条也删掉。
+    func removeHistory(id: String) {
+        history.removeAll { $0.id.uuidString == id }
         persistHistory()
     }
     /// 切到某个账号：通话记录文件按账号分开，换账号先清内存再从对应的文件加载。
@@ -1283,8 +1291,7 @@ struct CallsView: View {
                         if let error = await store.deleteCall(serverID: row.serverID) {
                             dialError = error
                         } else {
-                            voice.removeHistory(id: row.id, number: row.number,
-                                                date: row.date, device: row.device)
+                            voice.removeHistory(id: row.id)
                         }
                         deleteRow = nil
                     }
@@ -1554,8 +1561,8 @@ struct KeypadView: View {
         )
         .contentShape(Circle())
         .onTapGesture { voice.digits.append(digit) }
-        // 长按 0 输入「+」：走网关必须带 +国家码
-        .onLongPressGesture(minimumDuration: 0.4) { if digit == "0" { voice.digits.append("+") } }
+        // 长按 0 输入「+」：走网关必须带 +国家码；别的键按久了也照常输入，不能按了没反应。
+        .onLongPressGesture(minimumDuration: 0.4) { voice.digits.append(digit == "0" ? "+" : digit) }
     }
 }
 
@@ -2308,6 +2315,7 @@ struct VoicemailView: View {
                 rows = fresh
                 saveCachedServerRows()
             }
+            pruneServerAudio()
             store.noteTranscripts(fresh.map { ($0.id, $0.transcript_status, $0.number, $0.transcript) })
             if notice == "无法读取录音，请先在设置中连接服务" { notice = "" }
             await cacheServerAudio()   // 顺手把还没落到沙盒的服务器录音下到本机
@@ -2318,6 +2326,17 @@ struct VoicemailView: View {
             if rows.isEmpty { loadCachedServerRows() }
             // 后台轮询偶尔失败一次不打扰，连不上服务器时才提示。
             if !silent || store.linkDown { notice = "无法读取录音，请先在设置中连接服务" }
+        }
+    }
+    /// 服务器上已经没有的录音（到期清理、别的手机删掉）：本机缓存的声音也删，不能一直留着。
+    private func pruneServerAudio() {
+        let keep = Set(rows.map(\.id))
+        let files = (try? FileManager.default.contentsOfDirectory(at: serverRecordFolder, includingPropertiesForKeys: nil)) ?? []
+        for url in files where url.pathExtension == "wav" {
+            let id = url.deletingPathExtension().lastPathComponent
+            guard !keep.contains(id), playingID != id else { continue }
+            try? FileManager.default.removeItem(at: url)
+            cached[id] = nil
         }
     }
     private func cacheServerAudio() async {
@@ -2402,6 +2421,7 @@ struct VoicemailView: View {
             let _: RecordingDeleteReply = try await store.request("recordings/\(row.id)/delete", data: Data("{}".utf8))
             if let url = cached.removeValue(forKey: row.id) { try? FileManager.default.removeItem(at: url) }
             rows.removeAll { $0.id == row.id }; notice = ""
+            saveCachedServerRows()   // 不存的话，离线再打开又会出现
         } catch { notice = "删除失败，请重试" }
     }
 }
@@ -2502,11 +2522,15 @@ final class CallKitManager: NSObject {
             } else {
                 self.reported = true
                 self.onEnabled?(true)
-                if let name {
-                    let update = CXCallUpdate()
-                    update.localizedCallerName = name
-                    self.provider.reportCall(with: id, updated: update)
-                }
+                // 不支持保持 / 合并：不说明的话系统通话页会给出按了没用的按钮。
+                let update = CXCallUpdate()
+                if let name { update.localizedCallerName = name }
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                update.supportsDTMF = true
+                update.hasVideo = false
+                self.provider.reportCall(with: id, updated: update)
             }
         }
     }

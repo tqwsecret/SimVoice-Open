@@ -215,6 +215,21 @@ class TcpTests(unittest.TestCase):
         self.assertTrue(reply)
         self.assertEqual(self.board.bridge.tcp_flows, {})
 
+    def test_rebooted_board_reusing_port_gets_new_connection(self):
+        handshake(self.board, self.server.port)
+        self.assertTrue(self.server.accepted.wait(2))
+        old = next(iter(self.board.bridge.tcp_flows.values()))
+        self.board.packets.clear()
+        handshake(self.board, self.server.port, seq=777000)    # 同一个源端口，新的序号
+        self.assertTrue(old.closed)
+        self.assertEqual(len(self.board.bridge.tcp_flows), 1)
+
+    def test_repeated_syn_keeps_connection(self):
+        handshake(self.board, self.server.port)
+        old = next(iter(self.board.bridge.tcp_flows.values()))
+        self.board.send_tcp(self.server.port, 1000, 0, xb.SYN)
+        self.assertFalse(old.closed)
+
     def test_unknown_connection_gets_reset(self):
         self.board.send_tcp(self.server.port, 5, 7, xb.ACK | xb.PSH, b"stale")
         self.assertTrue(self.board.take_tcp(want=lambda p: p["flags"] & xb.RST))
@@ -228,6 +243,10 @@ class FrameTests(unittest.TestCase):
         for index in range(len(raw)):
             frames += parser.feed(raw[index:index + 1])
         self.assertEqual(frames, [(0x5A, b"abc"), (0x5C, b"{}")])
+
+    def test_parser_skips_impossible_length(self):
+        parser = xb.FrameParser()
+        self.assertEqual(parser.feed(b"\xa5\x5a\xff\xff" + xb.encode_frame(0x5A, b"abc")), [(0x5A, b"abc")])
 
     def test_system_name_is_known(self):
         self.assertIn(xb.detect_system(), ("windows", "macos", "linux", "synology", "fnos"))

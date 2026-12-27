@@ -23,6 +23,10 @@ UPDATE_LOG=/var/log/simvoice/update.log
 ENV_FILE=/etc/simvoice.env
 # git 形态：记下「已经重启生效」的提交。只看 HEAD 不够：通话中拉完代码不重启，下次 HEAD 没变就再也不会重启。
 APPLIED_FILE="$APP_DIR/tools/.applied_head"
+# 启动不了、已经回滚的版本：同一个版本不再每 10 分钟试一次（每试一次服务就断一下），等仓库有新提交再更新。
+FAILED_FILE="$APP_DIR/tools/.failed_head"
+# 一键安装的主控：网页是从仓库复制过去的，自动更新要跟着换（宝塔部署的主控用 deploy_h5.sh，不走这里）。
+PLAIN_WEB=/var/www/simvoice
 mkdir -p "$(dirname "$UPDATE_LOG")" 2>/dev/null || true
 
 log() {
@@ -134,6 +138,10 @@ else
     log "本地文件已与 $NEW_HEAD 一致，无需更新"
     exit 0
   fi
+  if [ "$(cat "$FAILED_FILE" 2>/dev/null)" = "$NEW_HEAD" ]; then
+    log "版本 $NEW_HEAD 上次启动失败已回滚，不再重试；等仓库有新提交"
+    exit 0
+  fi
   log "有 ${#CHANGED[@]} 个文件需要更新: ${CHANGED[*]}"
 fi
 
@@ -199,6 +207,29 @@ for m in sys.argv[1:]:
   fi
 fi
 
+# git 形态：代码已经就位，先试着导入；导入不了就不重启，正在运行的旧版本继续服务。
+if [ $GIT_MODE = 1 ]; then
+  PY=/opt/simvoice-venv/bin/python3
+  [ -x "$PY" ] || PY=python3
+  mod=server
+  [ $NODE_ONLY = 1 ] && mod=node_sync
+  if ! (cd "$APP_DIR/$STAGE" && PYTHONDONTWRITEBYTECODE=1 "$PY" -c "import $mod" 2>&1 | tail -5 | tee -a "$UPDATE_LOG"); then
+    log "导入检查失败（${mod}），不重启，旧版本继续运行"
+    exit 3
+  fi
+  if [ $IS_CONTROLLER = 1 ]; then
+    # 新增的脚本也要有 /opt/simvoice/<文件名> 软链（见 controller_install.sh）
+    for f in "$APP_DIR/$STAGE"/*.py "$APP_DIR/$STAGE"/*.sh; do
+      name="$(basename "$f")"
+      case "$name" in test_*) continue ;; esac
+      [ -e "$APP_DIR/$name" ] || ln -sfn "$f" "$APP_DIR/$name"
+    done
+    if [ -f "$PLAIN_WEB/index.html" ] && [ -d "$APP_DIR/vps/h5" ]; then
+      cp -r "$APP_DIR/vps/h5/." "$PLAIN_WEB/" && log "网页版已同步" || log "网页版同步失败（不影响服务）"
+    fi
+  fi
+fi
+
 # ---- 4. 重启 ----
 if [ "$MODE" = "boot" ]; then
   log "开机模式：代码已同步，不重启（systemd 随后启动服务即加载新代码）"
@@ -239,6 +270,7 @@ fi
 
 if [ $restart_ok = 0 ]; then
   if [ $GIT_MODE = 0 ]; then
+    echo "$NEW_HEAD" > "$FAILED_FILE"
     rollback_files || exit 4
     # 旧进程已经停了：回滚后要把服务拉起来，否则会一直停到有人发现。
     [ $IS_CONTROLLER = 1 ] && { systemctl restart simvoice || true; }

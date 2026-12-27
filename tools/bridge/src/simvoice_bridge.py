@@ -33,6 +33,7 @@ TCP_MAX_INFLIGHT = 8192          # 板子内存有限，发给它的数据不能
 TCP_RETRANSMIT_SECONDS = 1.0
 TCP_MAX_RETRANSMITS = 12
 MAX_FLOWS = 64
+MAX_FRAME = 16380                # 和板子 usb_transport 的上限一致，超过就是没对齐
 FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
 log = logging.getLogger("simvoice-bridge")
 
@@ -78,6 +79,7 @@ class TcpFlow:
         self.bridge = bridge
         self.key = key
         self.sport, self.dst, self.dport = key
+        self.board_isn = seq
         self.rcv_nxt = (seq + 1) & 0xFFFFFFFF
         self.iss = int.from_bytes(os.urandom(4), "big")
         self.snd_una = self.snd_nxt = self.iss
@@ -359,6 +361,9 @@ class Bridge:
         data = payload[(offset >> 4) * 4:]
         key = (sport, dst, dport)
         flow = self.tcp_flows.get(key)
+        if flow and flags & SYN and not flags & ACK and seq != flow.board_isn:
+            flow.close()    # 板子重启后又用到同一个端口：旧连接作废，否则新连接一直没人理
+            flow = None
         if flow:
             flow.on_packet(seq, ack, flags, window, data)
         elif flags & SYN and not flags & ACK:
@@ -400,6 +405,9 @@ class FrameParser:
                 del self.buffer[0]
                 continue
             length = self.buffer[2] << 8 | self.buffer[3]
+            if length > MAX_FRAME:
+                del self.buffer[0]
+                continue
             if len(self.buffer) < 4 + length:
                 break
             frames.append((self.buffer[1], bytes(self.buffer[4:4 + length])))

@@ -53,6 +53,20 @@ class IpIspTests(unittest.TestCase):
             ip_isp.build(source, self.db, min_rows=10)
         self.assertIsNotNone(ip_isp.lookup("120.228.0.10", self.db))
 
+    def test_private_address_keeps_last_record(self):
+        path = self.folder.name + "/egress.sqlite3"
+        server.init(path)
+        old, ip_isp.DB_PATH = ip_isp.DB_PATH, self.db
+        try:
+            with server.connect(path) as db:
+                db.execute("INSERT OR IGNORE INTO device(id,seen) VALUES(1,0)")
+                server.store_egress(db, 1, "120.228.0.10")
+                for ip in ("10.0.0.5", "192.168.1.2", "fe80::1"):
+                    server.store_egress(db, 1, ip)
+                self.assertEqual(db.execute("SELECT egress_ip FROM device WHERE id=1").fetchone()[0], "120.228.0.10")
+        finally:
+            ip_isp.DB_PATH = old
+
     def test_poll_records_egress(self):
         path = self.folder.name + "/api.sqlite3"
         server.init(path)

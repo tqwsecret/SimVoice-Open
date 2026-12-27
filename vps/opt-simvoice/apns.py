@@ -116,6 +116,9 @@ def _push_one(token, payload, cfg, production, push_type="alert", topic=None):
         "-H", "apns-topic: " + (topic or cfg["topic"]),
         "-H", "apns-push-type: " + push_type,
         "-H", "apns-priority: 10",
+        # 来电唤醒过一分钟就没意义了：手机当时没网的话，不能等它联网后再响一通早就结束的电话。
+        # 普通通知（短信、未接）让苹果留一天，手机联网后补上。
+        "-H", "apns-expiration: %d" % (time.time() + (60 if push_type == "voip" else 86400)),
         "-H", "content-type: application/json",
         "--data-binary", "@-",
         "https://%s/3/device/%s" % (host, token),

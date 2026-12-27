@@ -170,13 +170,21 @@ end
 -- 蜂窝来电事件上报给服务端（App 通话记录 / 推送）；去电由 voice_bridge 自己上报。
 local is_calling, call_answered = false, false
 local call_id, call_number = 0, ""
+local last_ring = 0   -- 开机计时，只比较差值
 local function report_call(state)
     if call_id ~= 0 then app_sms.call(call_id, call_number, state, os.date("%Y-%m-%d %H:%M:%S")) end
 end
 sys.subscribe("CC_IND", function(status)
     if cc == nil then return end
     if status == "INCOMINGCALL" then
-        if is_calling then return end -- 振铃期间会重复触发
+        -- 振铃期间会重复触发。隔了 30 秒以上、通话桥也已空闲：是上一通的挂断事件丢了，先补报结束，
+        -- 否则这通新来电不会上报，App 收不到、记录里也没有。
+        local silent = mcu.ticks() - last_ring
+        last_ring = mcu.ticks()
+        if is_calling then
+            if silent < 30000 or voice_bridge.busy() then return end
+            report_call(call_answered and "ended" or "missed")
+        end
         is_calling, call_answered = true, false
         call_id, call_number = os.time(), cc.lastNum() or ""
         log.info("cc_status", "INCOMINGCALL", call_number)

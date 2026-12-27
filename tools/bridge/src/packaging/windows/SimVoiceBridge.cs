@@ -301,6 +301,7 @@ namespace SimVoiceBridge
         readonly string key;
         readonly int sport, dport;
         readonly byte[] dst;
+        public readonly uint BoardIsn;
         uint rcvNxt, sndUna, sndNxt;
         readonly uint iss;
         int peerWindow;
@@ -321,6 +322,7 @@ namespace SimVoiceBridge
             this.sport = sport;
             this.dst = dst;
             this.dport = dport;
+            BoardIsn = seq;
             rcvNxt = unchecked(seq + 1);
             iss = (uint)new Random(Guid.NewGuid().GetHashCode()).Next();
             sndUna = sndNxt = iss;
@@ -949,6 +951,9 @@ namespace SimVoiceBridge
             int length = end - start - offset;
             string key = sport + "|" + new IPAddress(dst) + "|" + dport;
             TcpFlow flow;
+            // 板子重启后又用到同一个端口：旧连接作废，否则新连接一直没人理
+            if ((flags & Packets.SYN) != 0 && (flags & Packets.ACK) == 0
+                && TcpFlows.TryGetValue(key, out flow) && flow.BoardIsn != seq) flow.Close();
             if (TcpFlows.TryGetValue(key, out flow))
             {
                 flow.OnPacket(seq, ack, flags, window, packet, start + offset, length);
@@ -991,6 +996,7 @@ namespace SimVoiceBridge
 
     class FrameParser
     {
+        const int MaxFrame = 16380;   // 和板子 usb_transport 的上限一致
         readonly List<byte> buffer = new List<byte>();
 
         public List<Frame> Feed(byte[] data)
@@ -1007,6 +1013,11 @@ namespace SimVoiceBridge
                     continue;
                 }
                 int length = buffer[position + 2] << 8 | buffer[position + 3];
+                if (length > MaxFrame)   // 没对齐：往后挪一个字节重新找帧头
+                {
+                    position++;
+                    continue;
+                }
                 if (buffer.Count - position < 4 + length) break;
                 var payload = new byte[length];
                 buffer.CopyTo(position + 4, payload, 0, length);

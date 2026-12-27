@@ -45,11 +45,7 @@ vps/etc-asterisk/*.wav
 *.spk
 
 # 本机部署配置
-site.txt
 site_config.json
 .env
 .env.*
-udp_targets.local.txt
-udp_result_*.txt
-udp_probe_*.txt
 node_modules/

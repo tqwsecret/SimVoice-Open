@@ -53,6 +53,16 @@ class PushTest(unittest.TestCase):
     def register(self, email):
         return self.call("auth/register", {"email": email, "password": "password123"}, token="")[1]["token"]
 
+    def test_call_push_expires_quickly(self):
+        import apns
+        for kind, limit in (("voip", 60), ("alert", 86400)):
+            with mock.patch.object(apns, "_jwt", return_value="x"), \
+                    mock.patch.object(apns.subprocess, "run", return_value=mock.Mock(stdout=b"\n200")) as run:
+                self.assertEqual(apns._push_one("ab" * 32, {}, dict(topic="t"), True, push_type=kind)[0], 200)
+            expires = [int(h.split(": ")[1]) for h in run.call_args[0][0] if h.startswith("apns-expiration")]
+            self.assertEqual(len(expires), 1)
+            self.assertLessEqual(abs(expires[0] - time.time() - limit), 5)
+
     def tokens(self):
         with server.connect(self.path) as db:
             return sorted((row["token"], row["user_id"], row["kind"])

@@ -19,7 +19,6 @@ REASONS = ("no_bridge", "bridge_no_internet", "no_sim", "sim_not_ready", "card_f
            "superseded", "invalid", "unsupported", "no_wifi")
 PHASES = ("received", "waiting_idle", "checking", "switching", "verifying", "done", "failed")
 TERMINAL = ("done", "failed")
-KINDS = ("apply", "scan", "precheck")
 
 CMD_TTL = 30 * 60          # 命令有效期（含等通话结束）
 VERIFIED_FRESH = 5 * 60    # 降 4G 前要求另一条线 5 分钟内验证过

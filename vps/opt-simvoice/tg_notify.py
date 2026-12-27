@@ -27,6 +27,7 @@ import notify_channels
 ATTEMPTS = 3
 # 断网、限流、对方服务器出错：不算次数，隔一会儿再试（最多 10 分钟一次），满 6 小时才放弃。
 RETRY_SECONDS = 6 * 3600
+SENT_KEEP_SECONDS = 7 * 86400
 TRANSIENT_RE = re.compile(r'network|http_(429|5[0-9]{2})')
 
 def retry_delay(attempts):
@@ -210,31 +211,6 @@ def notify(root, ident):
         # A notification is best effort and must never fail a finished transcription.
         pass
 
-def wants_app_push(root, owner_id):
-    """这个账号要不要收「转写完成」的 App 推送。读 voice 库 policy_account 权威表。
-
-    【R2 2026-11-01】关掉时必须真的不发；没记录/缺失一律按开（老行为）。
-    【N2 2026-11-02】已停用账户一律不发转写推送。
-    【N1-B 2026-11-02】权威来源是 voice 库 policy_account，policy.json 仅作升级窗口回落。
-    """
-    try:
-        with storage.connection(root) as db:
-            init(db)
-            acc = db.execute("SELECT disabled, notify_app FROM policy_account WHERE owner_id=?",
-                             (int(owner_id),)).fetchone()
-        if acc is not None:
-            if acc["disabled"]:
-                return False
-            return bool(acc["notify_app"])
-        # 回落：老 policy.json
-        policy = storage.policy(root) or {}
-        prefs = (policy.get('accounts') or {}).get(str(int(owner_id))) or {}
-        if prefs.get('disabled'):
-            return False
-        return bool(prefs.get('notify_app', True))
-    except Exception:
-        return True
-
 def _read_main_push(db_path, owner_id):
     """发送前从主库（唯一权威）复核账号资格与当前有效的 alert token。
 
@@ -321,6 +297,9 @@ def run(root):
         db.execute("UPDATE tg_outbox SET status='unknown' WHERE status='sending'")  # Interrupted send: do not resend.
         # 只清理「看起来是录音 id（32 位十六进制）且录音已不存在」的行，别误删短信/来电通知。
         db.execute("DELETE FROM tg_outbox WHERE length(id)=32 AND id NOT IN (SELECT id FROM recordings)")
+        # 发完一周后清掉正文（短信内容不长期多留一份）；编号留着，重复上报仍然不会重发。
+        db.execute("UPDATE tg_outbox SET message='' WHERE status!='queued' AND message!='' AND created_at<?",
+                   (time.time() - SENT_KEEP_SECONDS,))
         rows = [dict(row) for row in db.execute(
             "SELECT id,message,owner_id,attempts,created_at,retry_at FROM tg_outbox WHERE status='queued' ORDER BY created_at LIMIT 200")]
     # 先给每条排队的转写推一次手机通知（与 TG 独立）。

@@ -1,6 +1,7 @@
 """ 设备管理（README.md 第 7 节）：管理员只读后台、移除（只移除绑定 / 连数据进回收站）、
 回收站恢复与永久删除、转让、删除同步、录音按账户归属。
 """
+import sqlite3
 import time
 import unittest
 import uuid
@@ -247,6 +248,46 @@ class DeviceAdminTest(unittest.TestCase):
             self.assertTrue(db.execute("SELECT 1 FROM messages WHERE id=?", (message_id,)).fetchone())
         self.assertNotIn(self.device2_id, [d["id"] for d in self.call("admin/devices")[1]["items"]])
         self.assertEqual(self.call("admin/devices/%d/delete" % self.device2_id, {})[0], 404)
+
+    def test_deleted_device_number_is_never_reused(self):
+        # 删掉编号最大的那台，下一块新板子不能拿到同一个编号、接上原来那台的短信和共享。
+        with server.connect(self.path) as db:
+            top = db.execute("SELECT MAX(id) FROM device").fetchone()[0]
+            db.execute("UPDATE device SET owner_id=NULL, claimed=0 WHERE id=?", (top,))
+            db.execute("UPDATE device SET imei='864000000000001' WHERE id=1")   # 1 号已有真机，不是占位
+            db.execute("INSERT INTO device_share(device_id,owner_id,user_id,created_at) VALUES(?,?,1,0)", (top, self.user2_id()))
+            db.commit()
+        self.assertEqual(self.call("admin/devices/%d/delete" % top, {})[0], 200)
+        with server.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM device_share WHERE device_id=?", (top,)).fetchone()[0], 0)
+            self.assertGreater(server.adopt_new_imei(db, "864000000000010"), top)
+            db.commit()
+        code, made = self.call("devices", {"name": "新板子", "location": "", "capabilities": ["sms"]})
+        self.assertEqual(code, 201)
+        self.assertGreater(made["id"], top + 1)
+
+    def test_test_message_does_not_hold_the_database(self):
+        # 测试通知要连外网：发送期间别的请求必须还能写主库（板子上报、登录都要写）。
+        import tg_notify, notify_channels
+        from unittest.mock import patch
+        writes = []
+
+        def slow(*args, **kwargs):
+            other = sqlite3.connect(self.path, timeout=0.2)
+            try:
+                other.execute("UPDATE device SET seen=seen WHERE id=1")
+                other.commit()
+                writes.append(True)
+            finally:
+                other.close()
+        with patch.object(tg_notify, "has_target", return_value=True), patch.object(tg_notify, "send", side_effect=slow):
+            self.assertEqual(self.call("telegram/test", {})[0], 200)
+        code, _ = self.call("notify/channels/serverchan",
+                            {"enabled": True, "keywords": "", "config": {"send_key": "SCTabcdefgh1234"}})
+        self.assertEqual(code, 200)
+        with patch.object(notify_channels, "deliver", side_effect=slow):
+            self.assertEqual(self.call("notify/channels/serverchan/test", {})[0], 200)
+        self.assertEqual(writes, [True, True])
 
     def test_admin_delete_device_one_stays_deleted(self):
         # 设备 1 是主控每次启动补建的占位：管理员删掉后，重启、共享密钥新板子上来都不能把它建回来。

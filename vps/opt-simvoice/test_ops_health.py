@@ -46,6 +46,24 @@ class OpsHealthTests(unittest.TestCase):
         self.assertEqual(alerts, ["- SIM2 离线（最后心跳 10 分钟前）"])
         self.assertEqual(recoveries, ["- SIM1 离线（最后心跳 15 分钟前）"])
 
+    def test_alert_is_not_repeated_when_recovery_message_fails(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as folder:
+            sent = []
+
+            def send(text):
+                sent.append(text)
+                return "恢复" not in text
+            with patch.object(ops_health, "STATE_PATH", folder + "/s.json"), patch.object(ops_health, "LOCK_PATH", folder + "/l"), \
+                    patch.object(ops_health, "require_configured"), patch.object(ops_health, "send_telegram", side_effect=send), \
+                    patch.object(ops_health, "collect_issues", return_value={"new": "新故障"}), \
+                    patch("sys.argv", ["ops_health"]):
+                ops_health.save_state({"old": "旧故障"})
+                self.assertEqual(ops_health.main(), 1)
+                self.assertEqual(ops_health.main(), 1)
+        self.assertEqual(len([t for t in sent if "新故障" in t]), 1)
+        self.assertEqual(len([t for t in sent if "旧故障" in t]), 2)      # 恢复通知继续重试
+
     def test_disk_threshold(self):
         self.assertEqual(ops_health.disk_issue(1, 80, "US1 /"), {})
         self.assertIn("disk", ops_health.disk_issue(1, 95, "US1 /"))

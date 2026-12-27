@@ -417,7 +417,6 @@ h1, h2, h3, p { margin: 0; }
   text-align: left;
 }
 .cell > .value { color: var(--secondary); text-align: right; min-width: 0; word-break: break-word; }
-.cell.stack { flex-wrap: wrap; }
 .cell input, .cell textarea {
   flex: 1;
   min-width: 0;
@@ -428,7 +427,7 @@ h1, h2, h3, p { margin: 0; }
 .cell textarea { resize: vertical; min-height: 70px; }
 .cell select { border: 0; outline: none; background: transparent; color: var(--secondary); text-align: right; max-width: 62%; }
 .cell.btn { color: var(--accent); }
-.cell.btn.red, .red-text { color: var(--red); }
+.cell.btn.red { color: var(--red); }
 .cell.btn:disabled { opacity: .4; }
 .cell.center { justify-content: center; font-weight: 600; }
 .cell .chev-right { color: var(--gray2); font-size: 13px; }

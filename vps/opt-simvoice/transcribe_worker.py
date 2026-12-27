@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """One bounded server-local job per invocation. Run under systemd resource limits."""
-import audioop, fcntl, json, os, re, signal, subprocess, tempfile, time, wave
+import audioop, fcntl, json, os, re, subprocess, tempfile, time, wave
 from pathlib import Path
 import voice_storage as storage
 import transcription as jobs

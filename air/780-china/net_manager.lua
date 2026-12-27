@@ -230,7 +230,8 @@ function M.rescue_check()
         warn("CELL_RESCUE", "FLYMODE", reg, "active", active, "no_server_s", math.floor(age(last_server) / 1000))
         pcall(mobile.flymode, 0, true)
         sys.wait(5000)
-        pcall(mobile.flymode, 0, false)
+        -- 这 5 秒里刚好到了定时关机：保持关着，别又打开
+        if not quiet_fly then pcall(mobile.flymode, 0, false) end
     end
 end
 

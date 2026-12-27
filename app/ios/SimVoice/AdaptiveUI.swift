@@ -11,8 +11,6 @@ enum AdaptiveWidthClass {
 }
 
 /// 一页（或一个子区域）的可用尺寸，以及由它推导出来的常用数值。
-///
-/// 按苹果官方指南：
 struct AdaptiveMetrics {
     let size: CGSize
     let horizontalSizeClass: UserInterfaceSizeClass?
@@ -37,9 +35,6 @@ struct AdaptiveMetrics {
         return .compact
     }
 
-    /// 横屏（宽 > 高）。**不作为 Duo 内屏的布局依据**，只用于「高度是否吃紧」的判断。
-    var isLandscape: Bool { width > height }
-
     /// 高度吃紧：横屏，或小屏被键盘顶掉一大截时都算。
     /// 这类情况一律允许滚动，不跟系统硬顶。
     var isShort: Bool { height < 600 }
@@ -55,9 +50,6 @@ struct AdaptiveMetrics {
         case .wide: return min(width, 680)
         }
     }
-
-    /// 宽屏居中时左右该留的空白。
-    var contentInset: CGFloat { max(0, (width - readableWidth) / 2) }
 
     /// 把某个尺寸夹到 [lower, upper]。
     func clamped(_ value: CGFloat, _ lower: CGFloat, _ upper: CGFloat) -> CGFloat {
@@ -84,21 +76,6 @@ struct AdaptiveMetrics {
         case .compact: return 12
         case .regular: return 16
         case .wide: return 20
-        }
-    }
-
-    var usesSplitLayout: Bool { isRegularWidth && width >= 560 }
-}
-
-/// 把子视图放进「按容器宽度算出来」的上下文里。
-/// 只给本来就会撑满屏幕的页用（拨号、通话中）；List / Form 不需要。
-struct AdaptiveReader<Content: View>: View {
-    @Environment(\.horizontalSizeClass) private var hSize
-    @ViewBuilder var content: (AdaptiveMetrics) -> Content
-
-    var body: some View {
-        GeometryReader { proxy in
-            content(AdaptiveMetrics(size: proxy.size, horizontalSizeClass: hSize))
         }
     }
 }
@@ -192,11 +169,11 @@ struct EmptyState: View {
 }
 
 extension View {
-    /// 列表块之间的间距收紧（iOS 17 起有效）。
     /// 内容不满一屏时贴着底部排（像系统短信），iOS 17 起有效。
     @ViewBuilder func bottomAnchored() -> some View {
         if #available(iOS 17.0, *) { self.defaultScrollAnchor(.bottom) } else { self }
     }
+    /// 列表块之间的间距收紧（iOS 17 起有效）。
     @ViewBuilder func compactSections() -> some View {
         if #available(iOS 17.0, *) { self.listSectionSpacing(.compact) } else { self }
     }

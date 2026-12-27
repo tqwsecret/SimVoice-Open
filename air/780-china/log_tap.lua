@@ -81,8 +81,6 @@ log = setmetatable({debug = wrap("debug", "D"), info = wrap("info", "I"), warn =
 
 -- 最新一条的序号（没有日志时为 0）。
 function M.latest() return seq end
--- 缓存里最旧一条的序号。
-function M.oldest() return first end
 
 -- 取序号大于 after 的日志，最多 max 行、总长不超过 max_bytes。返回 {t,l,m} 列表和最后一条的序号。
 -- after 比缓存里最旧的还旧（中间被挤掉了）时，从最旧的开始，dropped 返回被挤掉的行数。

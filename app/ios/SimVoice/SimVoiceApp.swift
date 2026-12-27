@@ -154,13 +154,11 @@ enum L10n {
         "范围": "Scope", "所有通话": "All calls", "未接来电": "Missed calls",
         "尚无通话记录": "No call history", "没有未接来电": "No missed calls", "打出和接到的电话会显示在这里。": "Calls you make and receive will appear here.", "没接到的来电留言会显示在这里。": "Voicemail from missed calls will appear here.", "秒": "s",
         "状态": "Status", "时间": "Time",
-        "通过 SIM 回拨": "Call back via SIM",
         "通话详情": "Call Details",
         "来电响铃中": "Incoming · ringing", "正在呼出": "Dialing out",
         "已接听": "Answered", "已挂断": "Ended", "通话事件": "Call event",
         // —— 通话引擎状态与提示
         "尚未启用通话": "Calling not enabled",
-        "通话初始化失败，请重新启用": "Call setup failed; please enable again",
         "无法启用通话，请先连接短信服务并检查网络": "Couldn't enable calling; connect the SMS service and check your network",
         "通话已连接": "Calling connected",
         "注册失败，请检查网络或重新启用": "Registration failed; check your network or enable again",
@@ -172,24 +170,16 @@ enum L10n {
         "未识别本卡归属，请输入 +国家码和完整号码": "SIM country unknown; enter the number with a +country code",
         "无法拨号": "Can't place the call",
         "请在 iPhone 设置中允许麦克风": "Allow microphone access in iPhone Settings",
-        "未获麦克风权限": "Microphone permission denied",
         "接听失败，请重试": "Couldn't answer; please try again",
         "正在结束": "Ending",
-        "挂断未确认，请检查网络": "Hang-up unconfirmed; check your network",
-        "未找到内置麦克风，无法切换听筒": "Built-in mic not found; can't switch to earpiece",
         "音频输出切换失败，请重试": "Couldn't switch audio output; please try again",
         "请先连接支持通话的蓝牙耳机": "Connect a Bluetooth headset that supports calls first",
-        "按键发送失败": "Key tone failed",
         "未知号码": "Unknown",
         "600 · 回声测试": "600 · Echo test",
         "来电": "Incoming call", "正在拨号": "Dialing", "对方振铃中": "Ringing",
         "等待接通": "Connecting", "通话中": "In call", "通话已保持": "On hold",
         "正在接通": "Connecting",
         "通话失败": "Call failed", "已结束": "Ended", "未接通": "Not connected",
-        "接通后才能录音": "Recording is available only once the call connects",
-        "录音已保存到 App 本地": "Recording saved to this app",
-        "录音路径未准备好，请重新拨打": "Recording path not ready; please redial",
-        "正在录音…": "Recording…",
         "通话记录保存失败": "Couldn't save call history",
         "取消静音": "Unmute", "经中转": "Via relay", "通话先到中转机再转给所选节点，国内网络更稳": "Calls go through the relay to the chosen node; steadier on China networks", "中转机暂时停了，已直连所选节点，恢复后自动切回": "Relay is down; connected directly to the node. Will switch back automatically", "直连连不上，已自动经中转；一小时后再试直连": "Direct connection failed, so calls go through the relay for now; direct is retried in an hour", "静音": "Mute", "听筒": "Earpiece", "扬声器": "Speaker", "蓝牙": "Bluetooth",
         "停止录音": "Stop recording", "录音": "Record",
@@ -199,8 +189,6 @@ enum L10n {
         // —— 通讯录（左滑删除一条）
         // —— 语音留言
         "尚无语音留言": "No voicemail",
-        "本机通话录音 · 未经服务器识别，所以没有文字": "On-device call recording · not transcribed by the server, so there's no text",
-        "由服务器本地 Whisper 模型识别 · 请核对录音": "Transcribed by the server's local Whisper model · please verify against the audio",
         "本机通话录音没有转写": "On-device call recordings have no transcript",
         "重试转写": "Retry transcription", "转写还没生成": "Transcript not ready",
         "端上翻译为中文": "Translate on device", "端上摘要": "Summarize on device",
@@ -213,7 +201,6 @@ enum L10n {
         "录音还没下载到本机，请稍后重试": "Recording not downloaded yet; please try again in a moment",
         "录音播放失败，请刷新后重试": "Playback failed; please refresh and try again",
         "下载失败，请重试": "Download failed; please try again",
-        "已安排重试；请确保设置中已启用本地转写": "Retry scheduled; make sure local transcription is enabled in Settings",
         "重试请求失败": "Retry request failed", "删除失败，请重试": "Delete failed; please try again",
         "已删除": "Deleted", "删除": "Delete",
         "删除这段短信？": "Delete this conversation?",
@@ -229,7 +216,6 @@ enum L10n {
         "永久删除后无法恢复。": "This can't be undone.",
         "删除于 %@": "Deleted %@",
         "拷贝": "Copy",
-        "这段会话里的短信会从服务器和本机删除，无法恢复。": "All messages in this conversation will be deleted from the server and this device. This can't be undone.",
         "删除这条通话记录？": "Delete this call record?",
         "删除后无法恢复。": "This can't be undone.",
         // —— 端上翻译 / 摘要
@@ -290,7 +276,6 @@ enum L10n {
         "改名失败，请重试": "Could not rename, please retry.",
         "通知权限": "Notification permission", "已允许": "Allowed", "未设置": "Not set",
         "未允许": "Not allowed",
-        "后台刷新": "Background refresh",
         "自动接听": "Auto answer",
         "服务器立即接听": "Answer immediately on server", "无人接听后接管": "Take over after no answer",
         "响铃": "Ring", "录音范围": "Recording scope",
@@ -315,20 +300,14 @@ enum L10n {
         "确认密码": "Confirm password", "旧访问密钥": "Legacy access key", "退出登录": "Sign out",
         "修改密码": "Change password", "原密码": "Current password", "新密码": "New password",
         "注销账户": "Delete account", "隐私政策": "Privacy policy",
-        "Telegram 设置": "Telegram settings",
         "第三方通知": "Third-party notifications",
         "App 版本": "App version",
         "固件版本": "Firmware version",
         "关于": "About", "开源许可": "Open source licenses",
-        "本机分机号": "This phone's extension",
-        "本机与服务器": "This phone and server",
-        "SIM 绑定": "SIM binding",
-        "本机分机号是服务器把来电转到这台手机时用的号码，由服务器按账户分配。它不是手机号，也不是 SIM。": "The extension is the number the server uses to send calls to this phone. It's assigned to your account by the server, and it isn't a phone number or a SIM.",
         "账户将于以下时间删除：": "Your account will be deleted on:",
         "撤销注销": "Cancel deletion",
         "撤销失败": "Couldn't cancel",
         "撤销失败，请稍后再试": "Couldn't cancel; please try again later",
-        "申请后有 7 天等待期，可随时撤销；期满后账户和数据会被永久删除。": "After you request deletion, there's a 7-day waiting period and you can cancel at any time. After that, your account and data are permanently deleted.",
         "确定要注销这个账户吗？": "Delete this account?",
         "账户、设备绑定、短信、通话记录、录音、转写、通讯录备注、Telegram 和其他转发配置都会被删除。": "Your account, device bindings, messages, call history, recordings, transcripts, contact notes, and Telegram and other forwarding settings will be deleted.",
         "注销有 7 天等待期": "There's a 7-day waiting period",
@@ -347,7 +326,6 @@ enum L10n {
         "Chat ID 已复制": "Chat ID copied",
         "粘贴新的 Token 可替换": "Paste a new token to replace it",
         "粘贴 Bot Token": "Paste bot token",
-        "服务器按你的账户把短信、来电和转写转发到这里。Token 只在你点复制时才会从服务器取回。": "The server forwards your messages, calls, and transcripts here. The token is fetched from the server only when you tap Copy.",
         "请输入当前密码": "Enter your current password",
         "账户已删除": "Account deleted", "删除失败，请稍后再试": "Couldn't delete it; please try again later",
         "请先确认要删除账户和全部数据": "Confirm that you want to delete your account and all data first",
@@ -394,16 +372,11 @@ enum L10n {
         "测速": "Test", "正在测速，还剩": "Testing,", "测完了，正在等结果，已等": "Done, waiting for the result,",
         "这次没测成：板子可能在通话、没连上，或网络太差": "Test failed: the gateway may be in a call, offline, or on a very poor network.",
         "板子升级到 1.3.35 后可以手动测速": "Update the gateway to 1.3.35 to test manually.",
-        "板子连上后才能测速": "The gateway must be connected to test.",
         "板子网络慢，测速结果可能要几分钟才到": "The gateway's network is slow; results may take a few minutes.",
         "设备状态": "Device status",
         "SIM 卡归属地": "SIM country",
         "已连接": "Connected", "未连接": "Not connected",
         "已绑定到本账户": "Bound to this account", "未绑定": "Not bound",
-        "手机号（含 + 国家码）": "Phone number (with + country code)",
-        "认领码（6 位数字）": "Claim code (6 digits)",
-        "输入 IMEI、设备上的手机号，以及设备串口日志里的 6 位认领码（[CLAIM_CODE] xxxxxx）": "Enter the IMEI, the phone number on the device, and the 6-digit claim code from the device's serial log ([CLAIM_CODE] xxxxxx).",
-        "请输入 6 位数字认领码": "Enter the 6-digit claim code",
         "拿不到绑定凭证，请检查网络后重试": "Couldn't get a binding token. Check your network and try again.",
         "Wi‑Fi 名称": "Wi‑Fi name",
         "附近的 Wi‑Fi": "Nearby Wi‑Fi",
@@ -416,7 +389,6 @@ enum L10n {
         "正在和板子通信…": "Talking to the gateway…",
         "连上的不是这块板子（IMEI 不一致）": "That's a different gateway (IMEI doesn't match).",
         "板子正在通话或发短信，请稍后再试": "The gateway is on a call or sending SMS. Try again later.",
-        "等不到板子的结果：看板子是否还在开热点，再试一次": "No result from the gateway. Check its hotspot is still on and try again.",
         "Wi‑Fi 已配好，板子正在重启并加入你的账户…": "Wi‑Fi is set. The gateway is restarting and joining your account…",
         "添加设备": "Add device",
         "上一步": "Back",
@@ -444,7 +416,6 @@ enum L10n {
         "收到的设备转让": "Incoming device transfers",
         "接收后设备归你；对方以前的短信、通话、录音仍留在对方账户里。": "Once you accept, the device is yours. The sender's earlier messages, calls and recordings stay in their account.",
         "管理": "Admin",
-        "管理员：查看全部设备的状态、手机号和内容（只读），收回设备，管理回收站。": "Admin: view every device's status, number and content (read-only), take devices back, and manage the trash.",
         "等待对方确认": "Waiting for the other person",
         "取消转让": "Cancel transfer",
         "转让给别人": "Transfer to someone",
@@ -464,6 +435,7 @@ enum L10n {
         "已接收这台设备": "Device accepted",
         "回收站": "Trash",
         "读取失败，请下拉重试": "Couldn't load; pull to retry",
+        "读取失败，请返回后重试": "Couldn't load; go back and try again",
         "无主（设备池）": "Unowned (device pool)",
         "全部设备": "All devices",
         "搜索 IMEI / 手机号 / 邮箱": "Search IMEI / number / email",
@@ -474,11 +446,8 @@ enum L10n {
         "最后心跳": "Last seen",
         "有一个转让等待对方确认": "A transfer is waiting for confirmation",
         "收回到设备池": "Take back to device pool",
-        "收回 = 解除这台设备和机主的绑定；机主以前的短信、通话、录音仍留在机主账户里。": "Taking it back unbinds the device from its owner. The owner's earlier messages, calls and recordings stay in their account.",
         "没有记录": "No records",
         "收到": "Received",
-        "内容（只读）": "Content (read-only)",
-        "管理员只能查看，不能用别人的设备打电话、收发短信；录音只显示记录，不能播放。": "Admins can only view: they can't call or text with someone else's device, and recordings are listed but can't be played.",
         "收回这台设备？": "Take this device back?",
         "彻底删除设备": "Delete device",
         "彻底删除这台设备？": "Delete this device?",
@@ -495,7 +464,6 @@ enum L10n {
         "已发出": "Sent",
         "手机号（选填，含 + 国家码）": "Phone number (optional, with + country code)",
         "验证码（IMEI 后 4 位）": "Verification code (last 4 digits of IMEI)",
-        "扫描设备标签上的 IMEI 条码，或手动输入。验证码是 IMEI 最后 4 位；手机号可以不填，没插卡也能添加。": "Scan the IMEI barcode on the device label, or type it in. The verification code is the last 4 digits of the IMEI. The phone number is optional; a device without a SIM can be added too.",
         "请输入 15 位 IMEI": "Enter the 15-digit IMEI",
         "验证码不对：应为 IMEI 最后 4 位": "Wrong code: it should be the last 4 digits of the IMEI",
         "扫描 IMEI": "Scan IMEI",
@@ -517,7 +485,6 @@ enum L10n {
         "发件邮箱": "From address",
         "收件邮箱": "To address",
         "关键词": "Keywords",
-        "用逗号分隔。留空表示全部转发。写成 /内容/ 就是正则，例如 /验证码.*[0-9]{6}/。": "Separate with commas. Leave blank to forward everything. Write /pattern/ for a regular expression, such as /code.*[0-9]{6}/.",
         "自定义 POST": "Custom POST",
         "HTTPS 地址": "HTTPS URL",
         "内容模板（可选）": "Body template (optional)",
@@ -543,12 +510,10 @@ enum L10n {
         "蜂窝数据": "Cellular data",
         "已关闭（只走 WiFi）": "Off (WiFi only)",
         "4G 用量（本次开机）": "Cellular usage (this boot)",
-        "设备自己报告的用量，不是运营商账单；应当一直为 0。": "Reported by the device, not your carrier bill. It should stay at 0.",
         "已设置，留空不修改": "Set. Leave blank to keep it.",
         "开放网络可留空": "Leave blank for an open network",
         "保存 WiFi": "Save WiFi",
         "已保存，等设备应用": "Saved. Waiting for the device to apply it.",
-        "这台设备没有 WiFi。": "This device doesn't have WiFi.",
         "WiFi 保存失败，请重试": "Couldn't save WiFi. Try again.",
         "WiFi 名称最长 32 字节，密码要 8 到 63 位": "WiFi name can be up to 32 bytes; the password must be 8 to 63 characters",
         "当前网络": "Network",
@@ -583,8 +548,6 @@ enum L10n {
         "重启请求发送失败，请重试": "Couldn't send the restart request. Try again.",
         "已请求重启，等设备空闲后执行": "Restart requested; waiting for the device to be idle",
         "这台设备的脚本太旧，先更新脚本再重启。": "This device's script is too old; update it before restarting.",
-        "设备不在线，暂时不能重启。": "The device is offline and can't be restarted right now.",
-        "有脚本更新，先更新脚本；设备装好后会自动重启。": "A script update is available. Update first; the device restarts by itself.",
         "出口网络": "Egress network",
         // —— 诊断日志
         "诊断日志": "Diagnostic logs", "上传日志": "Log upload", "上传中": "Uploading", "已关": "Off",
@@ -597,9 +560,7 @@ enum L10n {
         "加载更早的": "Load earlier", "删除已上传的日志": "Delete uploaded logs",
         "删除这台设备已上传的全部日志？": "Delete all uploaded logs for this device?",
         "到 %@ 自动关": "Stops at %@",
-        "添加失败，请检查 IMEI 与手机号后重试": "Couldn't add it; check the IMEI and phone number and try again.",
         "添加失败，请检查 IMEI 与验证码后重试": "Couldn't add it; check the IMEI and verification code and try again.",
-        "每台 SIM 的接听设置只对这台生效；短信 / 通话 / 语音列表可在各页顶部按 SIM 筛选（也可选「全部 SIM」）。发出的短信走上面选中的这张。": "These answering settings apply to this SIM only. The SMS / call / voicemail lists can be filtered by SIM at the top of each page (or show all). Outgoing messages go through the SIM selected above.",
         // —— 通讯录
         "还没有联系人": "No contacts yet",
         "点右上角「+」把号码存成联系人，或先收发一条短信。": "Tap “+” in the top-right to save a number as a contact, or send or receive a message first.",
@@ -2383,12 +2344,7 @@ struct AdminTime: Decodable, Hashable {
         if let number = try? value.decode(Double.self) {
             text = Date(timeIntervalSince1970: number).formatted(date: .abbreviated, time: .shortened)
         } else if let string = try? value.decode(String.self) {
-            let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            let trimmed = string.count > 26 ? String(string.prefix(26)) + String(string.suffix(6)) : string
-            if let date = iso.date(from: trimmed) ?? plain.date(from: string) ?? iso.date(from: string) {
-                text = date.formatted(date: .abbreviated, time: .shortened)
-            } else { text = string }
+            text = ServerTime.parse(string)?.formatted(date: .abbreviated, time: .shortened) ?? string
         } else { text = "" }
     }
 }
@@ -3057,7 +3013,7 @@ struct Preferences: Codable {
                 return nil
             }
             if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-               let message = object["error"] as? String, !message.isEmpty { return message }
+               let message = object["error"] as? String, !message.isEmpty { return L(message) }
             return fallback
         } catch { return fallback }
     }
@@ -3078,7 +3034,7 @@ struct Preferences: Codable {
             let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
             if let code = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(code),
                let value = object?["token"] as? String, !value.isEmpty { return (value, nil) }
-            if let message = object?["error"] as? String, !message.isEmpty { return (nil, message) }
+            if let message = object?["error"] as? String, !message.isEmpty { return (nil, L(message)) }
             return (nil, fallback)
         } catch { return (nil, fallback) }
     }
@@ -3268,7 +3224,7 @@ struct Preferences: Codable {
             let (data, response) = try await URLSession.shared.data(for: request)
             if (200..<300).contains((response as? HTTPURLResponse)?.statusCode ?? 0) { return nil }
             if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let text = object["error"] as? String, !text.isEmpty { return text }
+               let text = object["error"] as? String, !text.isEmpty { return L(text) }
         } catch {}
         return L("操作失败，请重试")
     }
@@ -3318,7 +3274,7 @@ struct Preferences: Codable {
                 await reloadDevices()
                 return nil
             }
-            return (try? JSONDecoder().decode(NetErrorReply.self, from: reply))?.error ?? L("操作失败，请重试")
+            return Self.serverError(reply) ?? L("操作失败，请重试")
         } catch {
             return L("操作失败，请重试")
         }
@@ -3339,7 +3295,7 @@ struct Preferences: Codable {
             if (200..<300).contains(status) {
                 return (try? JSONDecoder().decode(QuietStatus.self, from: reply), nil)
             }
-            return (nil, (try? JSONDecoder().decode(NetErrorReply.self, from: reply))?.error ?? L("保存失败，请重试"))
+            return (nil, Self.serverError(reply) ?? L("保存失败，请重试"))
         } catch {
             return (nil, L("保存失败，请重试"))
         }
@@ -3374,7 +3330,7 @@ struct Preferences: Codable {
             if (200..<300).contains(status) { return nil }
             let decoded = try? JSONDecoder().decode(NetErrorReply.self, from: reply)
             if let code = decoded?.code, let text = netReasonText(code) { return text }
-            return decoded?.error ?? L("操作失败，请重试")
+            return (decoded?.error).map { L($0) } ?? L("操作失败，请重试")
         } catch {
             return L("操作失败，请重试")
         }
@@ -6537,13 +6493,18 @@ struct NotifyChannelView: View {
     @State private var values: [String: String] = [:]
     @State private var masked: [String: String] = [:]
     @State private var message: String?
+    @State private var loaded = false   // 没读到现有设置就不能存，否则会用空白把它盖掉
 
     private func binding(_ key: String) -> Binding<String> {
         Binding(get: { values[key] ?? "" }, set: { values[key] = $0 })
     }
 
     private func load() async {
-        guard let state = await store.loadNotifyChannel(kind.rawValue) else { return }
+        guard let state = await store.loadNotifyChannel(kind.rawValue) else {
+            if !loaded { message = L("读取失败，请返回后重试") }
+            return
+        }
+        loaded = true
         enabled = state.enabled
         configured = state.configured
         keywords = state.keywords
@@ -6605,7 +6566,7 @@ struct NotifyChannelView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(lang.t("保存")) { Task { await perform(nil, success: "已保存") } }
-                    .disabled(store.busy || !store.connected)
+                    .disabled(store.busy || !store.connected || !loaded)
             }
         }
         .task { await load() }
@@ -6621,12 +6582,17 @@ struct TelegramSettingsView: View {
     @State private var tokenSaved = false
     @State private var masked = ""
     @State private var hint = ""
+    @State private var loaded = false   // 没读到现有设置就不能存，否则会把已保存的 Chat ID 清掉
     @State private var showAlert = false
     @State private var alertTitle = ""
     @State private var alertMessage = ""
 
     private func load() async {
-        guard store.connected, let config = await store.loadTelegram() else { return }
+        guard store.connected, let config = await store.loadTelegram() else {
+            if !loaded { hint = L("读取失败，请返回后重试") }
+            return
+        }
+        loaded = true; hint = ""
         enabled = config.enabled
         chatID = config.chat_id
         tokenSaved = config.bot_token_set
@@ -6724,7 +6690,7 @@ struct TelegramSettingsView: View {
                         if error == nil { await load() }
                     }
                 }
-                .disabled(!store.connected || store.busy)
+                .disabled(!store.connected || store.busy || !loaded)
             }
         }
         .alert(alertTitle, isPresented: $showAlert) {

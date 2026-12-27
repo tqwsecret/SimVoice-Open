@@ -79,6 +79,10 @@ class APITest(unittest.TestCase):
         with sqlite3.connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT 1 FROM calls WHERE id=?", (call_id,)).fetchone())
             self.assertIsNone(db.execute("SELECT 1 FROM call_changes WHERE id=?", (call_id,)).fetchone())
+        # 另一台手机、网页靠这条删除记录跟着删；再删一次不重复记。
+        self.assertEqual(self.call("calls/delete", {"id": call_id})[0], 200)
+        items = [item for item in self.call("deletions?after=0")[1]["items"] if item["kind"] == "call"]
+        self.assertEqual(items, [{"kind": "call", "ref": call_id}])
 
     def test_input_validation(self):
         body = dict(id=str(uuid.uuid4()), number="+19295550105", body="hello")

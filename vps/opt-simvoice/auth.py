@@ -184,6 +184,7 @@ def issue_session(db: sqlite3.Connection, user_id: int, ip: str = "",
     """新建会话，返回 (明文 token, 过期时间)。明文只在这一次响应里出现。"""
     token = secrets.token_urlsafe(32)
     now = time.time()
+    purge_expired_sessions(db)      # 顺手清掉过期的登录，不然这张表只增不减
     expires = now + days * 86400
     db.execute(
         "INSERT INTO sessions(token_hash,user_id,created_at,expires_at,last_seen,ip) VALUES(?,?,?,?,?,?)",

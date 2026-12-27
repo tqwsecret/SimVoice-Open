@@ -31,10 +31,14 @@ local function process()
                 buffer = buffer:sub(2)
             else
                 local length = buffer:byte(3) * 256 + buffer:byte(4)
-                if #buffer < 4 + length then return end
-                local payload = buffer:sub(5, 4 + length)
-                buffer = buffer:sub(5 + length)
-                if on_frame then on_frame(kind, payload) end
+                if length > MAX_BUFFER - 4 then
+                    buffer = buffer:sub(2)   -- 不可能这么长：是错位的字节，跳过重新找帧头，不干等
+                else
+                    if #buffer < 4 + length then return end
+                    local payload = buffer:sub(5, 4 + length)
+                    buffer = buffer:sub(5 + length)
+                    if on_frame then on_frame(kind, payload) end
+                end
             end
         elseif first == 0x7B then   -- {
             local pos = buffer:find("\n", 1, true)

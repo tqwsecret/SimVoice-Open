@@ -186,6 +186,19 @@ def device_one_retired(db):
         return False   # 表懒建：没删过就没有这张表
 
 
+def next_device_id(db):
+    """新设备的编号：比现有的、删过的、历史记录里出现过的都大。SQLite 默认会把刚删掉的最大编号再发出去，
+    新板子就会接上原来那台的短信、通话和共享。"""
+    top = 0
+    for table, column in (("device", "id"), ("retired_device", "id"), ("messages", "device_id"), ("calls", "device_id"),
+                          ("device_owner_log", "device_id"), ("trash", "device_id")):
+        try:
+            top = max(top, db.execute("SELECT COALESCE(MAX(%s),0) FROM %s" % (column, table)).fetchone()[0])
+        except Exception:
+            pass   # 有的表懒建
+    return top + 1
+
+
 def delete_device(db, device_id, actor_id):
     """彻底删除一台未认领的设备（管理员；先收回再删）。机主的短信、通话、录音和回收站不动，
     只删设备本身和只属于它的运行记录（升级事件、设备日志、转让）。板子重新烧录后按 IMEI 重新登记。"""
@@ -194,16 +207,15 @@ def delete_device(db, device_id, actor_id):
         return "设备不存在"
     if row["owner_id"] is not None:
         return "设备还有机主，先收回"
-    for table in ("fota_events", "device_log", "device_transfer"):
+    for table in ("fota_events", "device_log", "device_transfer", "device_share"):
         try:
             db.execute("DELETE FROM %s WHERE device_id=?" % table, (int(device_id),))
         except Exception:
             pass   # 有的表懒建
     db.execute("DELETE FROM device WHERE id=?", (int(device_id),))
-    if int(device_id) == 1:
-        # 设备 1 是「默认设备」占位，主控每次启动都会补建；删了就记下来，别再建回来。
-        db.execute("CREATE TABLE IF NOT EXISTS retired_device (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
-        db.execute("INSERT OR REPLACE INTO retired_device(id, at) VALUES(1, ?)", (time.time(),))
+    # 删过的编号都记下来：不再发给新板子；设备 1 是「默认设备」占位，主控启动时也不再补建。
+    db.execute("CREATE TABLE IF NOT EXISTS retired_device (id INTEGER PRIMARY KEY, at REAL NOT NULL)")
+    db.execute("INSERT OR REPLACE INTO retired_device(id, at) VALUES(?, ?)", (int(device_id), time.time()))
     audit(db, actor_id, "device_delete:%s:admin" % int(device_id))
     return None
 

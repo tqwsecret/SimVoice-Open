@@ -142,13 +142,13 @@ package.loaded.config.BOARD_PROFILE = ({["8000"] = "air8000", ["780"] = "air780"
 package.loaded.board_profile = nil
 assert(require("board_profile").name == package.loaded.config.BOARD_PROFILE, "board_profile 没按 config 选板型")
 if BOARD ~= "8000" then package.loaded.wifi_link = nil; package.preload.wifi_link = function() error("780 没有 wifi_link") end end
-M_ICCID = "89860012345678901622"
+M_ICCID = "89860012345678900017"
 local guard = require "net_guard"; guard.install()
 local policy = require "sim_policy"
 local manager = require "net_manager"
 local reports = {}
 manager.set_requester(function(route, body) reports[#reports + 1] = {route = route, body = body}; return true end,
-    function() return "860000000001622" end, function() return string.rep("k", 64) end)
+    function() return "860000000000017" end, function() return string.rep("k", 64) end)
 
 local failures = 0
 local function check(name, cond, extra)
@@ -395,7 +395,7 @@ check("interrupted txn reported as rolled back", store.net_txn == nil and phases
 store["netpol_" .. policy.ref():sub(1, 16)] = {cell = "forbid"}
 M_ICCID = "89860099999999990000"; policy.refresh()
 check("swapped to new card -> default allow", policy.get().cell == "allow" and policy.source() == "default")
-M_ICCID = "89860012345678901622"; policy.refresh()
+M_ICCID = "89860012345678900017"; policy.refresh()
 check("old card policy remembered", policy.get().cell == "forbid")
 
 -- 14. USB 串口分流

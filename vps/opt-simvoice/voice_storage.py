@@ -294,32 +294,6 @@ def delete(root, ident):
         db.execute('DELETE FROM recordings WHERE id=?',(ident,))
         mark_gone(db, [ident])
 
-def delete_devices(root, device_ids):
-    """【R8-1】注销账号：删掉这些设备名下的全部录音（含进行中的）、转写与 Telegram 待发表。
-
-    账号注销是「立即删除」，不理会保留天数、也不跳过正在录的那一段；文件先删、索引后删，
-    中途失败最多留下无主的孤儿文件，不会让索引指向已删除的音频。
-    返回实际删掉的录音段数。
-    """
-    ids = sorted({int(item) for item in device_ids})
-    if not ids: return 0
-    marks = ",".join("?" * len(ids))
-    with connection(root) as db:
-        rows = [row[0] for row in db.execute(
-            "SELECT id FROM recordings WHERE device_id IN (%s)" % marks, ids)]
-        for ident in rows:
-            path(root, ident).unlink(missing_ok=True)
-        if rows:
-            idmarks = ",".join("?" * len(rows))
-            for table in ("transcripts", "tg_outbox"):
-                try:
-                    db.execute("DELETE FROM %s WHERE id IN (%s)" % (table, idmarks), rows)
-                except sqlite3.OperationalError:
-                    pass   # 老库还没建这张附属表：没有数据可删
-        db.execute("DELETE FROM recordings WHERE device_id IN (%s)" % marks, ids)
-        db.execute("DELETE FROM device_settings WHERE device_id IN (%s)" % marks, ids)
-    return len(rows)
-
 def delete_owner(root, owner_id, legacy_device_ids=()):
     """注销账号：删掉归属这个账号的全部录音（含转让 / 移除后留下的历史）；legacy_device_ids 里的设备上
     归属为空的极老录音也算他的。别的账户在同一台设备上的录音不动。返回删掉的段数。"""
@@ -507,19 +481,9 @@ def purge_trash(root, trash_id, keep_going=None, token=None):
         db.execute("DELETE FROM trash_ops WHERE trash_id=?", (trash_id,))
     return len(ids)
 
-def _live(root, ident):
-    with connection(root) as db:
-        return bool(db.execute("SELECT 1 FROM recordings WHERE id=?", (ident,)).fetchone())
-
 def trash_count(root, trash_id):
     with connection(root) as db:
         return db.execute("SELECT COUNT(*) FROM recordings_trash WHERE trash_id=?", (trash_id,)).fetchone()[0]
-
-def trash_recordings(root, trash_id):
-    with connection(root) as db:
-        return [dict(r) for r in db.execute(
-            "SELECT id,number,direction,kind,created_at,duration,device_id,owner_id FROM recordings_trash "
-            "WHERE trash_id=? ORDER BY created_at DESC", (trash_id,))]
 
 def device_recordings(root, device_id, limit=200):
     """管理员后台：这台设备的录音元数据（不含音频、不含转写正文）。"""

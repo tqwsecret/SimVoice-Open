@@ -1,6 +1,7 @@
 """ 邮箱 + 密码账号/会话测试。"""
 import io
 import json
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -48,6 +49,14 @@ class AuthTest(unittest.TestCase):
 
     def register(self, email="user@example.com", password="password123"):
         return self.call("auth/register", {"email": email, "password": password}, token="")
+
+    def test_login_removes_expired_sessions(self):
+        self.register()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE sessions SET expires_at=1")
+        self.assertEqual(self.call("auth/login", {"email": "user@example.com", "password": "password123"}, token="")[0], 200)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*), min(expires_at)>1 FROM sessions").fetchone(), (1, 1))
 
     def test_register_login_me_and_legacy_compatibility(self):
         code, body = self.register()
