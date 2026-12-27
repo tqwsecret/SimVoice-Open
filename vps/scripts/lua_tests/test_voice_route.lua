@@ -78,6 +78,19 @@ do
     -- 来电照旧。
     calls={}; events.CC_IND('INCOMINGCALL'); callback('call','connected',{}); events.CC_IND('AUDIO_START')
     assert(n'sip_dial'==1 and n'cc_accept'==1 and n'progress'==0)
+    events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
+    -- 接通前每 5 秒记一次模块的声音统计；接通或挂断后不再记，统计接口出错也不影响通话。
+    local timers, lines, start, loginfo = {}, 0, sys.timerStart, log.info
+    sys.timerStart=function(fn,ms) if ms==5000 then timers[#timers+1]=fn end return 1 end
+    log.info=function(_,name) if name=='DIALING_AUDIO' then lines=lines+1 end end
+    cc.bridgePcmStats=function() return {late_dl=3,dl_pushed=0,sdk_active=1} end
+    dial(); assert(#timers==1); timers[1](); assert(lines==1 and #timers==2)
+    events.CC_IND('PLAY',4,1); assert(lines==2)
+    cc.bridgePcmStats=function() error('boom') end; timers[2](); assert(#timers==3)
+    events.CC_IND('CONNECTED'); timers[3](); assert(#timers==3 and n'accept'==1, 'must stop logging once answered')
+    events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
+    cc.bridgePcmStats=nil; dial(); timers[4](); events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
+    sys.timerStart, log.info = start, loginfo
     os.time=real_time
 end
 print('PASS: outbound carrier early audio is relayed without answering')

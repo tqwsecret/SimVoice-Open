@@ -290,8 +290,26 @@ local function start_ring_watchdog()
     end, 90000)
 end
 
-local function on_cc(status)
-    info("CC_EVENT", status)
+-- 拨出后、接通前模块手里有没有运营商的声音。late_dl 在涨＝基带给了声音但固件没放行；
+-- dl_pushed 在涨＝固件已放行；两个都是 0 且 sdk_active=0＝基带根本没开语音通道。只记日志，不影响通话。
+local function log_dialing_audio()
+    if type(cc.bridgePcmStats) ~= "function" then return end
+    local ok, s = pcall(cc.bridgePcmStats)
+    if not ok or type(s) ~= "table" then return end
+    info("DIALING_AUDIO", "late_dl", tostring(s.late_dl), "dl_pushed", tostring(s.dl_pushed), "bad_notify", tostring(s.bad_notify),
+        "sdk_active", tostring(s.sdk_active), "sdk_submitted", tostring(s.sdk_submitted), "fault", tostring(s.fault))
+end
+local function watch_dialing_audio(session)
+    sys.timerStart(function()
+        if generation ~= session or cellular ~= "dialing" then return end
+        log_dialing_audio()
+        watch_dialing_audio(session)
+    end, 5000)
+end
+
+local function on_cc(status, value, extra)
+    info("CC_EVENT", status, tostring(value), tostring(extra))
+    if direction == "outbound" and cellular == "dialing" and (status == "PLAY" or status == "DISCONNECTED") then log_dialing_audio() end
     if status == "INCOMINGCALL" then
         if cellular ~= "idle" then return end -- repeated ring indication
         generation = generation + 1
@@ -424,6 +442,7 @@ local function on_sip(event, action, data)
             end
             report_outbound("ringing")
             local session = generation
+            watch_dialing_audio(session)
             ring_timer = sys.timerStart(function()
                 ring_timer = nil
                 if generation == session and cellular == "dialing" then
