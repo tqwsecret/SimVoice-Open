@@ -290,26 +290,32 @@ local function start_ring_watchdog()
     end, 90000)
 end
 
--- 拨出后、接通前模块手里有没有运营商的声音。late_dl 在涨＝基带给了声音但固件没放行；
--- dl_pushed 在涨＝固件已放行；两个都是 0 且 sdk_active=0＝基带根本没开语音通道。只记日志，不影响通话。
-local function log_dialing_audio()
-    if type(cc.bridgePcmStats) ~= "function" then return end
+-- 对方接起之前运营商就在放声音（「已关机」「空号」、彩铃）：回 183 把声音先传给 App，这不算接听。
+-- 不能等 AUDIO_START：它要上行也通了才报，而接通前模块不开上行（2026-12-28 真机日志：声音帧一直在来，事件始终没有）。
+-- 所以直接看下行帧数 dl_pushed，在涨就是有声音；没有声音时不发 183，App 照旧听服务器的回铃音。
+local function dialing_frames()
+    if type(cc.bridgePcmStats) ~= "function" then return nil end
     local ok, s = pcall(cc.bridgePcmStats)
-    if not ok or type(s) ~= "table" then return end
-    info("DIALING_AUDIO", "late_dl", tostring(s.late_dl), "dl_pushed", tostring(s.dl_pushed), "bad_notify", tostring(s.bad_notify),
-        "sdk_active", tostring(s.sdk_active), "sdk_submitted", tostring(s.sdk_submitted), "fault", tostring(s.fault))
+    return ok and type(s) == "table" and tonumber(s.dl_pushed) or nil
 end
-local function watch_dialing_audio(session)
+local function send_early_audio(why)
+    info("OUTBOUND_EARLY_AUDIO; waiting for CONNECTED/CONNECTED_NUMBER", why)
+    if signaling == "ringing" then invoke(sip.progress) end
+end
+local function watch_early_audio(session, last)
     sys.timerStart(function()
-        if generation ~= session or cellular ~= "dialing" then return end
-        log_dialing_audio()
-        watch_dialing_audio(session)
-    end, 5000)
+        if generation ~= session or cellular ~= "dialing" or signaling ~= "ringing" or audio_started then return end
+        local now = dialing_frames()
+        if now and last and now - last >= 5 then send_early_audio("frames " .. now); return end
+        watch_early_audio(session, now)
+    end, 500)
 end
 
 local function on_cc(status, value, extra)
     info("CC_EVENT", status, tostring(value), tostring(extra))
-    if direction == "outbound" and cellular == "dialing" and (status == "PLAY" or status == "DISCONNECTED") then log_dialing_audio() end
+    if direction == "outbound" and cellular == "dialing" and status == "DISCONNECTED" then
+        info("DIALING_ENDED frames", tostring(dialing_frames()))
+    end
     if status == "INCOMINGCALL" then
         if cellular ~= "idle" then return end -- repeated ring indication
         generation = generation + 1
@@ -383,11 +389,8 @@ local function on_cc(status, value, extra)
         end
     elseif status == "AUDIO_START" then
         if direction == "outbound" and cellular == "dialing" then
-            -- 对方接起之前运营商就在放声音（「已关机」「空号」、彩铃）：回 183 把声音先传给 App。
-            -- 这不算接听，仍要等 CONNECTED 才回 200。
             audio_started = true
-            info("OUTBOUND_EARLY_AUDIO; waiting for CONNECTED/CONNECTED_NUMBER")
-            if signaling == "ringing" then invoke(sip.progress) end
+            send_early_audio("AUDIO_START")
             return
         end
         if cellular == "answering" or cellular == "connected" then
@@ -442,7 +445,7 @@ local function on_sip(event, action, data)
             end
             report_outbound("ringing")
             local session = generation
-            watch_dialing_audio(session)
+            watch_early_audio(session)
             ring_timer = sys.timerStart(function()
                 ring_timer = nil
                 if generation == session and cellular == "dialing" then

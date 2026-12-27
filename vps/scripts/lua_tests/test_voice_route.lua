@@ -79,18 +79,22 @@ do
     calls={}; events.CC_IND('INCOMINGCALL'); callback('call','connected',{}); events.CC_IND('AUDIO_START')
     assert(n'sip_dial'==1 and n'cc_accept'==1 and n'progress'==0)
     events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
-    -- 接通前每 5 秒记一次模块的声音统计；接通或挂断后不再记，统计接口出错也不影响通话。
-    local timers, lines, start, loginfo = {}, 0, sys.timerStart, log.info
-    sys.timerStart=function(fn,ms) if ms==5000 then timers[#timers+1]=fn end return 1 end
-    log.info=function(_,name) if name=='DIALING_AUDIO' then lines=lines+1 end end
-    cc.bridgePcmStats=function() return {late_dl=3,dl_pushed=0,sdk_active=1} end
-    dial(); assert(#timers==1); timers[1](); assert(lines==1 and #timers==2)
-    events.CC_IND('PLAY',4,1); assert(lines==2)
-    cc.bridgePcmStats=function() error('boom') end; timers[2](); assert(#timers==3)
-    events.CC_IND('CONNECTED'); timers[3](); assert(#timers==3 and n'accept'==1, 'must stop logging once answered')
-    events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
-    cc.bridgePcmStats=nil; dial(); timers[4](); events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy())
-    sys.timerStart, log.info = start, loginfo
+    -- 真机情形：接通前模块不报 AUDIO_START，只有下行帧数在涨，也要把声音传给 App（只发一次 183）。
+    local timers, start, frames = {}, sys.timerStart, 0
+    sys.timerStart=function(fn,ms) if ms==500 then timers[#timers+1]=fn end return 1 end
+    local function tick(add) frames=frames+add; local fn=table.remove(timers); if fn then fn() end end
+    local function finish() events.CC_IND('DISCONNECTED'); callback('call','ended',{}); assert(not b.busy()); timers={} end
+    cc.bridgePcmStats=function() return {dl_pushed=frames} end
+    frames=900; dial(); tick(0); assert(n'progress'==0, 'frames left from the last call are not audio')
+    frames=0; tick(0); tick(0); assert(n'progress'==0, 'no audio: keep the normal ringback')
+    tick(25); assert(n'progress'==1 and n'accept'==0 and n'answered'==0); assert(#timers==0)
+    events.CC_IND('CONNECTED'); assert(n'accept'==1); events.CC_IND('AUDIO_START'); assert(n'progress'==1); finish()
+    -- 没声音就接通、App 先挂、统计接口出错或没有这个接口：都不发 183，通话不受影响。
+    dial(); tick(0); events.CC_IND('CONNECTED'); tick(25); assert(n'progress'==0 and n'accept'==1 and #timers==0); finish()
+    dial(); tick(0); callback('call','ended',{}); tick(25); assert(n'progress'==0 and #timers==0); finish()
+    cc.bridgePcmStats=function() error('boom') end; dial(); tick(25); tick(25); assert(n'progress'==0); finish()
+    cc.bridgePcmStats=nil; dial(); tick(25); tick(25); assert(n'progress'==0); finish()
+    sys.timerStart=start
     os.time=real_time
 end
 print('PASS: outbound carrier early audio is relayed without answering')
