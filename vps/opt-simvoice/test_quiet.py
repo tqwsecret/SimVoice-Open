@@ -358,5 +358,39 @@ class QuietAgiTests(unittest.TestCase):
         self.assertEqual((seen["XD_QUIET"], seen["XD_QUIET_ANSWER"]), ("mute", "1"))
 
 
+class GreetingAgiTests(unittest.TestCase):
+    """单块板子专用提示音：只对这台板子、这个机主生效，其他情况放通用的。"""
+    def run_policy(self, files, device, data):
+        import sys, voice_agi
+        with tempfile.TemporaryDirectory() as root:
+            voice_storage.init(root, server.DEFAULTS)
+            for name in files: (Path(root) / name).write_bytes(b"x")
+            seen = {}
+            names = ("ROOT", "SOUNDS", "variable", "get", "current_device", "policy")
+            old = [getattr(voice_agi, name) for name in names]
+            fake = (root, root, lambda name, value: seen.__setitem__(name, str(value)), lambda name: "",
+                    lambda env: device, lambda: data)
+            argv, stdin = sys.argv, sys.stdin
+            try:
+                for name, value in zip(names, fake): setattr(voice_agi, name, value)
+                sys.argv = ["voice_agi.py", "policy"]
+                sys.stdin = io.StringIO("agi_channel: PJSIP/1001-0001\n\n")
+                voice_agi.main()
+            finally:
+                sys.argv, sys.stdin = argv, stdin
+                for name, value in zip(names, old): setattr(voice_agi, name, value)
+            return seen
+
+    def test_own_greeting_only_for_device_and_owner(self):
+        files = ["simvoice-greeting-7-3.wav"]
+        self.assertEqual(self.run_policy(files, 7, {"devices": {"7": 3}})["XD_GREETING"], "simvoice-greeting-7-3")
+        for device, data in ((8, {"devices": {"7": 3, "8": 3}}),   # 别的板子
+                             (7, {"devices": {"7": 4}}),            # 换了机主
+                             (7, {}), (0, {"devices": {"7": 3}})):  # 没有策略 / 认不出板子
+            seen = self.run_policy(files, device, data)
+            self.assertEqual(seen["XD_GREETING"], "")
+            self.assertEqual(seen["XD_MODE"], "off")
+
+
 if __name__ == "__main__":
     unittest.main()

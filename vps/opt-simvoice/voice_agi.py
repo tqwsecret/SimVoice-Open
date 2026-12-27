@@ -3,6 +3,7 @@
 import os, sys, re, signal
 import voice_storage as storage
 ROOT='/var/lib/simvoice-voice'
+SOUNDS='/usr/share/asterisk/sounds'
 os.umask(0o007)
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
@@ -144,6 +145,17 @@ def app_endpoint(env):
             variable('XD_APP_ENDPOINT',endpoint); return
     variable('XD_APP_ENDPOINT','')
 
+def greeting(device):
+    """这台板子专用的留言提示音（不带扩展名）；没有就返回空串，拨号计划放通用提示音。
+
+    文件名带机主账号号：板子换机主后自动失效，不会拿上一任的声音接电话。
+    录音自带结尾的「嘀」，拨号计划放完直接开始录，不再另放一声。
+    """
+    owner=policy().get('devices',{}).get(str(int(device)))
+    if owner is None: return ''
+    name=f'simvoice-greeting-{int(device)}-{int(owner)}'
+    return name if os.path.isfile(os.path.join(SOUNDS,name+'.wav')) else ''
+
 def main():
     env={}
     for line in sys.stdin:
@@ -153,7 +165,8 @@ def main():
     if action=='policy':
         # Fail closed: unavailable configuration preserves normal ringing.
         variable('XD_MODE','off'); variable('XD_DELAY',20); variable('XD_RECORDING','off')
-        prefs=storage.settings_for(ROOT,current_device(env))
+        device=current_device(env)
+        prefs=storage.settings_for(ROOT,device)
         variable('XD_MODE',prefs['answer_mode']); variable('XD_DELAY',prefs['answer_delay']); variable('XD_RECORDING',prefs['recording'])
         # 定时静音 / 关机（2026-11-30）：在时段里就不振铃任何人；XD_QUIET_ANSWER=1 时响一会儿后自动接听留言。
         # 关机时段的来电正常到不了这里（板子关着手机网络）；万一来了（板子没关成）按静音处理。
@@ -167,6 +180,10 @@ def main():
                 variable('XD_QUIET_ANSWER','1' if quiet.config(prefs)['quiet_answer'] else '0')
         except Exception:
             pass
+        # 查专用提示音出错时照用通用的，不影响接听。
+        variable('XD_GREETING','')
+        try: variable('XD_GREETING',greeting(device))
+        except Exception: pass
     elif action=='start':
         kind=sys.argv[2]
         number=get('XD_REMOTE') or env.get('agi_callerid','')
