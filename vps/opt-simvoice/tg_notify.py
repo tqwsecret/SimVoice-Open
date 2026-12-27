@@ -78,14 +78,25 @@ def push_transcript_once(root, owner_id, ident):
     with storage.connection(root) as db:
         db.execute("UPDATE transcript_push SET state='attempted' WHERE id=?", (ident,))
 
-def compose(row):
+def sim_of(root, device_id):
+    """这台板子的 (名字, 本机号码)；策略文件里没有就是空串。"""
+    try:
+        sim = (storage.policy(root).get('sims') or {}).get(str(device_id)) or {}
+        own = str(sim.get('own') or '')
+        return str(sim.get('name') or '') or own[-4:], own
+    except Exception:
+        return '', ''
+
+def compose(row, sim=('', '')):
+    name, own = sim
     stamp = datetime.fromtimestamp(row['created_at'], CST).strftime('%Y-%m-%d %H:%M')
     text = row['text'].strip()
     if len(text) > LIMIT:
         text = text[:LIMIT] + '…（内容过长，已截断）'
     direction = '来电' if row['direction'] == 'inbound' else '去电'
-    return ('📞 通话转写\n'
-            '号码: ' + (row['number'] or '未知') + '\n'
+    return ('📞 ' + (name + ' ' if name else '') + '通话转写\n'
+            + ('本机号码: ' + own + '\n' if own else '') +
+            '对方号码: ' + (row['number'] or '未知') + '\n'
             '方向: ' + direction + '\n'
             '时间: ' + stamp + '\n'
             '时长: ' + '%.0f' % (row['duration'] or 0) + ' 秒\n'
@@ -198,15 +209,16 @@ def notify(root, ident):
         if owner is None:
             return
         with storage.connection(root) as db:
-            row = db.execute("SELECT r.number,r.direction,r.created_at,r.duration,t.text,t.status "
+            row = db.execute("SELECT r.device_id,r.number,r.direction,r.created_at,r.duration,t.text,t.status "
                              "FROM recordings r JOIN transcripts t ON t.id=r.id WHERE r.id=? AND r.status='ready'",
                              (ident,)).fetchone()
             if not row or row['status'] != 'done' or not row['text'].strip():
                 return
+            message = compose(row, sim_of(root, row['device_id']))
             # Idempotent: one notification per recording, however often this runs.
             db.execute('INSERT OR IGNORE INTO tg_outbox(id,message,created_at,owner_id) VALUES(?,?,?,?)',
-                       (ident, compose(row), time.time(), owner))
-            notify_channels.enqueue(db, ident, compose(row), owner)
+                       (ident, message, time.time(), owner))
+            notify_channels.enqueue(db, ident, message, owner)
     except Exception:
         # A notification is best effort and must never fail a finished transcription.
         pass
@@ -260,7 +272,7 @@ def push_transcript_apns(root, owner_id, ident):
                      for row in db.execute("SELECT key,value FROM policy_state")}
             if state.get("status") != "ok":
                 return   # 失败关闭：策略缓存未就绪，绝不投递
-            row = db.execute("SELECT number,direction FROM recordings WHERE id=?", (ident,)).fetchone()
+            row = db.execute("SELECT device_id,number,direction FROM recordings WHERE id=?", (ident,)).fetchone()
         main_db = state.get("main_db", "")
         if not main_db:
             return       # 无法确认权威归属 → 失败关闭
@@ -269,7 +281,8 @@ def push_transcript_apns(root, owner_id, ident):
             return
         number = (row['number'] if row and row['number'] else '未知号码')
         direction = '来电' if (row and row['direction'] == 'inbound') else '去电'
-        apns.enqueue(tokens, '通话转写完成', '%s · %s' % (direction, number),
+        name = sim_of(root, row['device_id'])[0] if row else ''
+        apns.enqueue(tokens, (name + ' ' if name else '') + '通话转写完成', '%s · %s' % (direction, number),
                      ident=ident, background=False)
     except Exception as error:
         print("push_transcript_apns: %s: %s" % (type(error).__name__, error))

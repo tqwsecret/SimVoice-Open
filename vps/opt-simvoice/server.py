@@ -1460,6 +1460,9 @@ def _policy_data(db, admin_id=1):
     # 并在出站授权时告诉拨号计划该拨哪个端点（XD_TARGET_ENDPOINT）。
     device_endpoints = {str(row["id"]): row["sip_endpoint"]
                         for row in db.execute("SELECT id, sip_endpoint FROM device WHERE sip_endpoint IS NOT NULL")}
+    # 设备 → 名字和本机号码：转写进程读不了主库，靠它在通知里写明是哪张卡。
+    sims = {str(row["id"]): {"name": row["name"] or "", "own": row["own"] or ""}
+            for row in db.execute("SELECT id, name, own FROM device")}
     endpoints = {row["endpoint"]: {"owner": row["owner_id"]}
                  for row in db.execute("SELECT owner_id, endpoint FROM user_sip")}
     # 网页版（WebRTC）端点也进同一张授权表：AGI 靠它判断「这个网页账号能不能拨这台网关」。
@@ -1483,7 +1486,7 @@ def _policy_data(db, admin_id=1):
         owner_log = device_admin.owner_log_for_policy(db)
     except sqlite3.OperationalError:
         owner_log = {}
-    return dict(version=1, admin=int(admin_id), accounts=accounts, devices=devices, shares=shares,
+    return dict(version=1, admin=int(admin_id), accounts=accounts, devices=devices, shares=shares, sims=sims,
                 device_endpoints=device_endpoints, endpoints=endpoints, web_endpoints=web_endpoints,
                 relay_endpoints=relay_endpoints(db), dtls_endpoints=dtls_endpoints(db),
                 push_tokens=push_tokens, owner_log=owner_log)
@@ -4964,6 +4967,8 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                             db.execute("UPDATE device SET " + ",".join("%s=?" % key for key, _ in fields) + " WHERE id=?",
                                        tuple(value for _, value in fields) + (target,))
                             db.commit()
+                            if "name" in data:
+                                write_policy(path, voice_root, owner_id)   # 通话转写通知里要写新名字
                         self.reply(200, dict(ok=True))
                     else:
                         self.reply(404, {"error": "接口不存在"})
@@ -5070,9 +5075,10 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 mnc = data.get("mnc")
                 if isinstance(mnc, str) and re.fullmatch(r"[0-9]{2,3}", mnc):
                     db.execute("UPDATE device SET mnc=? WHERE id=?", (mnc, device))
-                own = data.get("own")
+                own, own_changed = data.get("own"), False
                 if isinstance(own, str) and re.fullmatch(r"\+[0-9]{6,15}", own):
-                    db.execute("UPDATE device SET own=? WHERE id=?", (own, device))
+                    own_changed = db.execute("UPDATE device SET own=? WHERE id=? AND own IS NOT ?",
+                                             (own, device, own)).rowcount > 0
                 # IMEI（15 位硬件标识）：设备手动读出来上报，App 用它认这台网关。
                 # 只允许写到「还没认领、还没有 IMEI」的行：已认领行不能被改写成别人的 IMEI，
                 # 否则任何账号都能先占掉别人尚未入库的 IMEI（真机随后会被 403 挡死）。
@@ -5087,7 +5093,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 store_sip_state(db, device, data)
                 failed_route = check_route_switch(db, device)
                 report_route_failure(db, path, device, failed_route)
-                if check_relay_fallback(db, device) or failed_route:
+                if check_relay_fallback(db, device) or failed_route or own_changed:
                     db.commit()
                     write_policy(path, voice_root, owner_id)
                 # 定时关机（2.4.5 起）：板子报现在是不是按计划开着飞行模式。没报（老脚本）就不动。

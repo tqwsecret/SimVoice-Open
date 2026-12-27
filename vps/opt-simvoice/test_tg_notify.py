@@ -71,7 +71,20 @@ class TelegramNotifyTests(unittest.TestCase):
   rows=self.rows();self.assertEqual(len(rows),1);self.assertEqual(rows[0]['status'],'queued')
   with storage.connection(self.root) as db:created=db.execute('SELECT created_at FROM recordings WHERE id=?',(self.ident,)).fetchone()[0]
   stamp=datetime.fromtimestamp(created,timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M')
-  self.assertEqual(rows[0]['message'],'📞 通话转写\n号码: +19295550105\n方向: 来电\n时间: '+stamp+'\n时长: 6 秒\n内容:\n你好')
+  self.assertEqual(rows[0]['message'],'📞 通话转写\n对方号码: +19295550105\n方向: 来电\n时间: '+stamp+'\n时长: 6 秒\n内容:\n你好')
+ def test_message_names_the_sim(self):
+  with open(os.path.join(self.root,'policy.json'),'w') as f:
+   json.dump({'admin':1,'devices':{'1':1},'sims':{'1':{'name':'客厅','own':'+8613900000000'}}},f)
+  self.transcribe();tg_notify.notify(self.root,self.ident)
+  self.assertTrue(self.rows()[0]['message'].startswith('📞 客厅 通话转写\n本机号码: +8613900000000\n对方号码: +19295550105\n'))
+ def test_policy_carries_sim_name_and_number(self):
+  main=os.path.join(self.root,'main.sqlite3');server.init(main)
+  with server.connect(main) as db:
+   db.execute("INSERT OR IGNORE INTO device(id,seen) VALUES(1,0)")
+   db.execute("UPDATE device SET name='客厅',own='+8613900000000' WHERE id=1")
+  server.write_policy(main,self.root)
+  self.assertEqual(tg_notify.sim_of(self.root,1),('客厅','+8613900000000'))
+  self.assertEqual(tg_notify.sim_of(self.root,99),('',''))
  def test_empty_text_is_not_queued(self):
   self.transcribe('   ');tg_notify.notify(self.root,self.ident);self.assertEqual(self.rows(),[])
  def test_switch_off_skips_and_cancels_pending(self):
