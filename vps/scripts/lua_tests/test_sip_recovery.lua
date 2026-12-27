@@ -4,7 +4,7 @@ local clock, tasks, timers, subscribers, sockets, ready = 0, {}, {}, {}, {}, {}
 local serial = 0
 log = {info=function() end, warn=function() end, error=function() end}
 mcu = {ticks=function() return clock end}
-crypto = {md5=function() serial=serial+1; return string.format('%032x', serial) end}
+crypto = {md5=function() serial=serial+1; return string.format('%08x%024x', serial, serial) end}
 zbuff = {create=function() return {del=function() end} end}
 sys = {}
 function sys.taskInit(fn) local co=coroutine.create(fn); tasks[co]={}; ready[#ready+1]={co} end
@@ -128,3 +128,57 @@ sip.stop(); pump()
 assert(not sip.isRunning(), 'stop during a call must terminate task')
 print('PASS: retransmitted INFO is idempotent, new CSeq sends repeated digit')
 print('PASS: signaling reconnect during a call keeps dialog, source port and no offline event')
+-- 回了 200 OK 却一直收不到 ACK：挂断后必须在限定时间内清掉这通电话，否则之后所有来电去电都被判忙，直到重启。
+assert(sip.start(opts)); pump(); active=sockets[#sockets]
+active.cb(active,socket.ON_LINE,0)
+local out={}
+function socket.tx(_,data) out[#out+1]=data; return true end
+local SDP='v=0\r\no=- 1 1 IN IP4 1.2.3.4\r\ns=test\r\nc=IN IP4 1.2.3.4\r\nt=0 0\r\nm=audio 10000 RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n'
+receive('INVITE',1,SDP); sip.answer()
+advance(12000); sip.hangup()
+local function has(pattern) for _,d in ipairs(out) do if d:find(pattern) then return true end end return false end
+assert(not has('^BYE '), 'BYE must first wait for the ACK')
+advance(5000)
+assert(has('^BYE '), 'no ACK after hangup: BYE must still be sent')
+out={}
+local function invite2()
+    active.packet='INVITE sip:1001@example.com SIP/2.0\r\nVia: SIP/2.0/UDP 1.2.3.4:5080;branch=z9hG4bKsecond\r\n'..
+        'From: <sip:server@example.com>;tag=t2\r\nTo: <sip:1001@example.com>\r\nCall-ID: second-call\r\nCSeq: 1 INVITE\r\n'..
+        'Contact: <sip:server@1.2.3.4:5080>\r\nContent-Length: '..#SDP..'\r\n\r\n'..SDP
+    active.cb(active,socket.EVENT,0)
+end
+invite2()
+assert(has('^SIP/2.0 180'), 'next call must ring, not 486 busy')
+sip.stop(); pump()
+print('PASS: missing ACK after hangup does not leave the board busy forever')
+-- 以下：挂断和信令回复撞在一起的几种情况。
+local events={}
+opts.event_callback=function(event,action) events[#events+1]=event..':'..action end
+local function seen(name) for _,e in ipairs(events) do if e==name then return true end end return false end
+local function raw(packet) active.packet=packet; active.cb(active,socket.EVENT,0) end
+local function begin()
+    assert(sip.start(opts)); pump(); active=sockets[#sockets]; active.cb(active,socket.ON_LINE,0); out={}; events={}
+end
+-- ① 回了 200、已挂断，ACK 才到，而且 BYE 的回复丢了：不能再启动语音，也不能一直占线。
+begin(); receive('INVITE',1,SDP); sip.answer(); sip.hangup(); receive('ACK',1)
+assert(has('^BYE '), 'late ACK must trigger BYE')
+assert(not seen('media:ready') and not seen('call:established'), 'late ACK must not start the call again')
+advance(5000); assert(seen('call:ended'), 'lost BYE response must still clear the call')
+out={}; invite2(); assert(has('^SIP/2.0 180'), 'board must accept the next call'); sip.stop(); pump()
+-- ② 信令重连的几秒里挂断：连上后要补发 BYE。
+begin(); receive('INVITE',1,SDP); sip.answer(); receive('ACK',1)
+sys.publish('SIP_REG_DISCONNECT'); pump(); out={}; sip.hangup(); assert(#out==0)
+advance(3000); active=sockets[#sockets]; active.cb(active,socket.ON_LINE,0)
+assert(has('^BYE '), 'hangup during reconnect must be sent after reconnect'); sip.stop(); pump()
+-- ③ 外呼超时取消后，对方的 200 才到：ACK 再 BYE，不报接通。
+opts.call_timeout=5; begin()
+active.cb(active,socket.ON_LINE,0)
+local reg=out[#out]:match('Call%-ID: ([^\r]+)')
+raw('SIP/2.0 200 OK\r\nCall-ID: '..reg..'\r\nCSeq: 1 REGISTER\r\nExpires: 180\r\n\r\n')
+out={}; sip.call('1003'); local invite=out[#out]; assert(invite:find('^INVITE '))
+local cid=invite:match('Call%-ID: ([^\r]+)')
+advance(5000); assert(has('^CANCEL ') and seen('call:ended')); out={}; events={}
+raw('SIP/2.0 200 OK\r\nTo: <sip:1003@example.com>;tag=z\r\nCall-ID: '..cid..'\r\nCSeq: 1 INVITE\r\nContact: <sip:1003@1.2.3.4:5080>\r\nContent-Length: '..#SDP..'\r\n\r\n'..SDP)
+assert(has('^ACK sip:1003@1.2.3.4') and has('^BYE '), 'late 200 must be ACKed then ended')
+assert(not seen('call:established') and not seen('media:ready')); sip.stop(); pump()
+print('PASS: late ACK, hangup during reconnect and late 200 after cancel all end cleanly')

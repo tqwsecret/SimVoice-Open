@@ -32,3 +32,10 @@ assert(config.SIP_SERVER=='us.example.com' and sip_starts==3, 'failed stop must 
 events.CC_IND('INCOMINGCALL')
 assert(not bridge.switch_server('hk.example.com'), 'never switch while cellular call rings')
 print('PASS: hot route switch, reverse switch, single CC initialization, failed-stop guard, busy-call guard')
+-- 国内卡拨号：固话补回区号的 0；手机、短服务号、400、950 / 956～959 开头的长服务号不补。
+mobile={imsi=function() return '460001234567890' end,simid=function() return 0 end}
+for input, want in pairs({['+862155550100']='02155550100', ['+8695533']='95533', ['+8695040123456']='95040123456',
+        ['+8695512345678']='095512345678', ['+864001234567']='4001234567', ['+8613800138000']='13800138000'}) do
+    assert(bridge.formatNumber(input)==want, input..' -> '..tostring(bridge.formatNumber(input)))
+end
+print('PASS: China dialing prefixes')

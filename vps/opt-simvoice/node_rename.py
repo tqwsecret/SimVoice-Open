@@ -14,7 +14,8 @@
   3. 只对 us1（主控自己）：通话账号文件（/etc/simvoice.env 的 SIMVOICE_VOICE_CONFIG）的 host 跟着换
      （server.py 要求它等于 voice_routes.us1，否则拒绝启动）；nginx 的 server_name 去掉旧域名；
      证书里有旧域名就按原来的续签方式重签一张不含它的（旧域名没了 DNS，留着会让续签失败）。
-  4. 重启 simvoice。
+  4. 对其他线路：主控到它的 WSS 隧道（simvoice-<名>ws-tunnel）改连新域名，主机公钥沿用原来钉住的那把。
+  5. 重启 simvoice。
 本机 vps/config.local.jsonc 的 nodes.<线路名>.host 也要改成新域名，否则下次 configure.py render 会改回去。
 """
 import json
@@ -26,9 +27,11 @@ import sys
 import time
 from pathlib import Path
 
-SITE_FILE = Path(os.environ.get("SIMVOICE_SITE_CONFIG") or "/opt/simvoice/site_config.json")
+SITE_FILE = Path(os.environ.get("SIMVOICE_SITE_CONFIG") or "/opt/simvoice/site_config.json").resolve()   # 一键安装的是软链
 NODES_FILE = Path("/var/lib/simvoice/nodes.json")
 ENV_FILE = Path("/etc/simvoice.env")
+UNIT_DIR = Path("/etc/systemd/system")
+KNOWN_HOSTS = Path("/root/.ssh/known_hosts")
 NGINX_DIRS = [Path("/www/server/panel/vhost/nginx"), Path("/etc/nginx/sites-enabled"), Path("/etc/nginx/conf.d")]
 LE_DIR = Path("/etc/letsencrypt")
 DB_FILE = Path(os.environ.get("SIMVOICE_APP_DB") or "/var/lib/simvoice/sms.sqlite3")
@@ -67,6 +70,15 @@ def drop_server_name(text, host):
         changed += 1
         return match.group(1) + " ".join(kept) + ";"
     return re.sub(r"(^\s*server_name\s+)([^;]*);", fix, text, flags=re.M), changed
+
+
+def retarget_tunnel(unit_text, known_text, old, new):
+    """隧道服务改连新域名；known_hosts 给新域名补上旧域名那把主机公钥（没有就连不上，StrictHostKeyChecking=yes）。"""
+    unit_text = re.sub(r"@%s(?=\s|$)" % re.escape(old), "@" + new, unit_text)
+    lines = known_text.splitlines()
+    if not any(l.split(" ", 1)[0] == new for l in lines):
+        lines += [new + " " + l.split(" ", 1)[1] for l in lines if l.split(" ", 1)[0] == old and " " in l]
+    return unit_text, "\n".join(lines) + "\n" if lines else ""
 
 
 def env_value(key):
@@ -227,6 +239,17 @@ def main(argv):
             print("证书 %s 已重签（不含 %s）" % (cert_name, old))
         else:
             print("警告：证书 %s 重签失败，现有证书到期前仍可用，请处理：\n%s" % (cert_name, detail))
+
+    unit = UNIT_DIR / ("simvoice-%sws-tunnel.service" % name)
+    if name != MASTER and old and unit.exists():
+        known = KNOWN_HOSTS.read_text() if KNOWN_HOSTS.exists() else ""
+        unit_text, known_new = retarget_tunnel(unit.read_text(), known, old, new_host)
+        unit.write_text(unit_text)
+        if known_new != known:
+            KNOWN_HOSTS.write_text(known_new)
+        run(["systemctl", "daemon-reload"])
+        run(["systemctl", "restart", unit.name])
+        print("隧道 %s 已改连 %s" % (unit.name, new_host))
 
     run(["systemctl", "restart", "simvoice"])
     time.sleep(3)

@@ -16,7 +16,6 @@ local trying = false
 local function info(...) log.info("USB_SETUP", ...) end
 
 local reply_line = function(value) transport.write(json.encode(value) .. "\n") end
-local reply = reply_line
 
 local function sta_ip()
     local ok, ip = pcall(socket.localIP, socket.LWIP_STA)
@@ -30,14 +29,15 @@ local function imei()
     return value
 end
 
-local function cmd_info()
+-- reply 逐层传进来：扫描和试连要等十几秒，期间别的命令进来不能把它们的回复通道换掉。
+local function cmd_info(reply)
     local saved = wifi_link.saved()
     local ok, setup = pcall(require, "wifi_setup")
     reply({t = "info", imei = imei(), version = _G.VERSION, wifi = wifi_link.state(), ip = sta_ip(),
            saved = saved, rssi = wifi_link.rssi(), hotspot = ok and setup.active() or false})
 end
 
-local function cmd_scan()
+local function cmd_scan(reply)
     if scanning then return end
     scanning = true
     local list = {}
@@ -58,7 +58,7 @@ local function cmd_scan()
     reply({t = "scan", list = list})
 end
 
-local function cmd_wifi(ssid, pwd)
+local function cmd_wifi(reply, ssid, pwd)
     if trying then reply({t = "wifi", state = "trying"}); return end
     if type(ssid) ~= "string" or #ssid < 1 or #ssid > 32 or type(pwd) ~= "string"
         or (#pwd > 0 and (#pwd < 8 or #pwd > 63)) then
@@ -82,29 +82,26 @@ local function cmd_wifi(ssid, pwd)
     end
 end
 
-local function dispatch(message)
+local function dispatch(message, reply)
     if message.cmd == "info" then
-        cmd_info()
+        cmd_info(reply)
     elseif message.cmd == "scan" then
-        cmd_scan()
+        cmd_scan(reply)
     elseif message.cmd == "wifi" then
-        cmd_wifi(message.ssid, message.pwd)
+        cmd_wifi(reply, message.ssid, message.pwd)
     end
 end
 
 local function handle(line)
     local ok, message = pcall(json.decode, line)
     if not ok or type(message) ~= "table" then return end
-    reply = reply_line
-    dispatch(message)
+    dispatch(message, reply_line)
 end
 
 -- 桥接程序经控制帧发来的配网命令（在任务里调用）。send(value) 把回复装进控制帧发回去。
 -- 两个入口不会同时用：串口同一时刻只有一个程序打开。
 function M.handle_frame(message, send)
-    reply = send
-    dispatch(message)
-    reply = reply_line
+    dispatch(message, send)
 end
 
 function M.start()

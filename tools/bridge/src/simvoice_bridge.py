@@ -437,10 +437,14 @@ class PosixSerial:
         import termios
         import tty
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        tty.setraw(self.fd)
-        attrs = termios.tcgetattr(self.fd)
-        attrs[4] = attrs[5] = termios.B115200
-        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        try:
+            tty.setraw(self.fd)
+            attrs = termios.tcgetattr(self.fd)
+            attrs[4] = attrs[5] = termios.B115200
+            termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        except termios.error as error:
+            os.close(self.fd)    # 每 3 秒会再试，不关就一直漏
+            raise OSError("设置串口失败: %s" % (error,))
 
     def read(self, timeout):
         import select
@@ -555,7 +559,7 @@ def write_status(state, port=None):
         log.debug("状态文件写入失败: %s", error)
 
 
-def run_session(port):
+def run_session(port, path=None):
     """一次连接的主循环。串口断开时抛 OSError，外层会重新找板子。"""
     incoming = queue.Queue()
     wake_read, wake_write = socket.socketpair()
@@ -596,7 +600,7 @@ def run_session(port):
             if now - last_hello >= HELLO_SECONDS:
                 send_frame(0x5C, hello)
                 last_hello = now
-                write_status("connected", getattr(port, "name", None))
+                write_status("connected", path)
             bridge.poll(0.05)
             try:
                 while wake_read.recv(4096):
@@ -611,7 +615,7 @@ def run_session(port):
     finally:
         stop.set()
         bridge.close()
-        bridge.selector.unregister(wake_read)
+        bridge.selector.close()
         wake_read.close()
         wake_write.close()
 
@@ -640,7 +644,7 @@ def main():
             continue
         write_status("connected", path)
         try:
-            run_session(port)
+            run_session(port, path)
         except OSError as error:
             log.warning("和板子的连接断开: %s", error)
         finally:

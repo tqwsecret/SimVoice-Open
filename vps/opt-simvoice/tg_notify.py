@@ -18,13 +18,20 @@ api.telegram.org），改由 server.py 收到设备上报后往这里排队，�
 有一个无法消除的窗口，进程若在此窗口崩溃，那条消息只能标成 'unknown' 而不再重发
 （宁可漏一条，不重复发）。Credentials come from the database / environment, never from code.
 """
-import json, os, sqlite3, time, urllib.error, urllib.parse, urllib.request
+import json, os, re, sqlite3, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 import voice_storage as storage
 import apns
 import notify_channels
 
 ATTEMPTS = 3
+# 断网、限流、对方服务器出错：不算次数，隔一会儿再试（最多 10 分钟一次），满 6 小时才放弃。
+RETRY_SECONDS = 6 * 3600
+TRANSIENT_RE = re.compile(r'network|http_(429|5[0-9]{2})')
+
+def retry_delay(attempts):
+    return min(5 * 2 ** min(attempts, 10), 600)
+
 LIMIT = 3500  # Telegram accepts 4096 characters per message.
 CST = timezone(timedelta(hours=8))  # Phone and user live in China (no DST).
 
@@ -36,6 +43,8 @@ def init(db):
     # 老库补列：没有 owner_id 的历史行一律按「管理员/全局 env」的旧路径发送。
     if 'owner_id' not in {row[1] for row in db.execute('PRAGMA table_info(tg_outbox)')}:
         db.execute('ALTER TABLE tg_outbox ADD COLUMN owner_id INTEGER')
+    if 'retry_at' not in {row[1] for row in db.execute('PRAGMA table_info(tg_outbox)')}:
+        db.execute('ALTER TABLE tg_outbox ADD COLUMN retry_at REAL NOT NULL DEFAULT 0')
     # 每账号自己的 Telegram 配置（token/chat 属于该账号，不与其他账号共用）。
     db.execute('''CREATE TABLE IF NOT EXISTS tg_account (
         owner_id INTEGER PRIMARY KEY, bot_token TEXT NOT NULL DEFAULT '',
@@ -313,7 +322,7 @@ def run(root):
         # 只清理「看起来是录音 id（32 位十六进制）且录音已不存在」的行，别误删短信/来电通知。
         db.execute("DELETE FROM tg_outbox WHERE length(id)=32 AND id NOT IN (SELECT id FROM recordings)")
         rows = [dict(row) for row in db.execute(
-            "SELECT id,message,owner_id FROM tg_outbox WHERE status='queued' ORDER BY created_at LIMIT 200")]
+            "SELECT id,message,owner_id,attempts,created_at,retry_at FROM tg_outbox WHERE status='queued' ORDER BY created_at LIMIT 200")]
     # 先给每条排队的转写推一次手机通知（与 TG 独立）。
     # 短信/来电的通知 id 不是 32 位录音 id，跳过（它们的 APNs 由 server.py 直接推）。
     for row in rows:
@@ -326,6 +335,8 @@ def run(root):
         else:
             with storage.connection(root) as db:
                 db.execute("DELETE FROM tg_outbox WHERE id=? AND status='queued'", (row['id'],))
+    # 还在等重试的先跳过，别让一条发不出去的挡住后面的。
+    keep = [row for row in keep if row['retry_at'] <= time.time()]
     if not keep:
         return
     row = keep[0]
@@ -336,8 +347,13 @@ def run(root):
         if error is None:
             db.execute("UPDATE tg_outbox SET status='sent',sent_at=?,error='' WHERE id=?", (time.time(), row['id']))
         else:
-            db.execute("UPDATE tg_outbox SET status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'queued' END,"
-                       "attempts=attempts+1,error=? WHERE id=?", (ATTEMPTS, error, row['id']))
+            now, tries = time.time(), row['attempts'] + 1
+            if TRANSIENT_RE.fullmatch(error):
+                status, wait = 'queued' if now - row['created_at'] < RETRY_SECONDS else 'failed', retry_delay(tries)
+            else:
+                status, wait = 'queued' if tries < ATTEMPTS else 'failed', 0
+            db.execute("UPDATE tg_outbox SET status=?,attempts=?,error=?,retry_at=? WHERE id=?",
+                       (status, tries, error, now + wait, row['id']))
 
 def account_active(root, owner_id):
     """第三方转发只看账户是否停用；每个渠道有自己的开关。"""

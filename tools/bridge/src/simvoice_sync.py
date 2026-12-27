@@ -11,10 +11,12 @@
 """
 import getpass
 import hashlib
+import http.client
 import json
 import os
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +25,9 @@ from pathlib import Path
 CONFIG = Path(os.environ.get("SIMVOICE_BRIDGE_LOGIN") or Path.home() / ".config" / "simvoice" / "bridge_login.json")
 DEFAULT_DEST = Path.home() / "SimVoice-下载"
 CHUNK = 256 * 1024
+ATTEMPTS = 5          # 一个文件最多试几次；断了接着下
+RETRY_SECONDS = 2
+NETWORK_ERRORS = (OSError, http.client.HTTPException)   # 断网、超时、证书错误、传一半断开（URLError 也是 OSError）
 
 
 def _request(url, data=None, token=None, headers=None, timeout=30):
@@ -69,6 +74,8 @@ def login(server, email, password):
         except Exception:
             message = None
         raise SystemExit("登录失败：%s" % (message or error.code))
+    except NETWORK_ERRORS as error:
+        raise SystemExit("登录失败：连不上服务器（%s）" % (getattr(error, "reason", None) or error))
     save_login(server, reply.get("email") or email, reply["token"])
     return reply.get("email") or email
 
@@ -96,6 +103,48 @@ def sha256_of(path):
     return h.hexdigest()
 
 
+def _download(url, token, part, digest):
+    """下到 part，断了接着下，下完核对。成功返回 None，否则返回原因（part 留着，下次接着下）。"""
+    problem = None
+    for attempt in range(ATTEMPTS):
+        if attempt:
+            time.sleep(RETRY_SECONDS)
+        start = part.stat().st_size if part.exists() else 0
+        if start and sha256_of(part) == digest:
+            return None          # 上次已经下完，只是没来得及改名
+        try:
+            headers = {"Range": "bytes=%d-" % start} if start else {}
+            with _request(url, token=token, headers=headers, timeout=60) as resp:
+                resumed = bool(start) and resp.status == 206
+                expected = resp.headers.get("Content-Length")
+                got = 0
+                with open(part, "ab" if resumed else "wb") as fp:
+                    for block in iter(lambda: resp.read(CHUNK), b""):
+                        fp.write(block)
+                        got += len(block)
+            if expected and expected.isdigit() and got < int(expected):
+                problem = "传到一半断了"
+                continue
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise SystemExit("登录已过期，请重新 login")
+            problem = "HTTP %s" % error.code
+            if error.code == 416:
+                part.unlink()    # 手上的比服务器的还长（服务器换了新文件）：从头下
+                continue
+            if error.code < 500:
+                return problem
+            continue
+        except NETWORK_ERRORS as error:
+            problem = str(getattr(error, "reason", None) or error) or type(error).__name__
+            continue
+        if sha256_of(part) == digest:
+            return None
+        part.unlink()
+        problem = "校验不对"
+    return problem
+
+
 def sync(dest=DEFAULT_DEST, out=print):
     login_info = load_login()
     if not login_info:
@@ -108,34 +157,29 @@ def sync(dest=DEFAULT_DEST, out=print):
         if error.code == 401:
             raise SystemExit("登录已过期，请重新 login")
         raise SystemExit("读清单失败：HTTP %s" % error.code)
+    except NETWORK_ERRORS as error:
+        raise SystemExit("读清单失败：连不上服务器（%s）" % (getattr(error, "reason", None) or error))
     dest = Path(dest)
     changed = 0
+    failed = []
     for digest, rel in items:
         target = dest / rel
         if target.exists() and sha256_of(target) == digest:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_name(target.name + ".part")
-        start = part.stat().st_size if part.exists() else 0
         url = server + "/v1/downloads/files/" + urllib.parse.quote(rel)
-        headers = {"Range": "bytes=%d-" % start} if start else {}
-        try:
-            with _request(url, token=token, headers=headers, timeout=60) as resp:
-                mode = "ab" if start and resp.status == 206 else "wb"
-                with open(part, mode) as fp:
-                    for block in iter(lambda: resp.read(CHUNK), b""):
-                        fp.write(block)
-        except urllib.error.HTTPError as error:
-            out("下载失败 %s：HTTP %s" % (rel, error.code))
-            continue
-        if sha256_of(part) != digest:
-            part.unlink()
-            out("校验不对，已删掉重下：%s" % rel)
+        problem = _download(url, token, part, digest)
+        if problem:
+            out("没下好 %s：%s" % (rel, problem))
+            failed.append(rel)
             continue
         os.chmod(part, 0o600)
         part.replace(target)
         changed += 1
         out("已更新 %s" % rel)
+    if failed:
+        raise SystemExit("更新了 %d 个，还有 %d 个没下好；再运行一次 sync 会接着下" % (changed, len(failed)))
     out("同步完成：%d 个文件，更新 %d 个，目录 %s" % (len(items), changed, dest))
     return changed
 

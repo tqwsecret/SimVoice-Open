@@ -176,7 +176,7 @@ def authenticate(db: sqlite3.Connection, email: str, password: str):
         return None
     return row
 
-def _token_hash(token: str) -> str:
+def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 def issue_session(db: sqlite3.Connection, user_id: int, ip: str = "",
@@ -187,7 +187,7 @@ def issue_session(db: sqlite3.Connection, user_id: int, ip: str = "",
     expires = now + days * 86400
     db.execute(
         "INSERT INTO sessions(token_hash,user_id,created_at,expires_at,last_seen,ip) VALUES(?,?,?,?,?,?)",
-        (_token_hash(token), int(user_id), now, expires, now, ip[:64]),
+        (token_hash(token), int(user_id), now, expires, now, ip[:64]),
     )
     return token, expires
 
@@ -199,22 +199,22 @@ def resolve_session(db: sqlite3.Connection, token: str):
         row = db.execute(
             "SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id "
             "WHERE s.token_hash=? AND s.expires_at>? AND u.disabled=0",
-            (_token_hash(token), now),
+            (token_hash(token), now),
         ).fetchone()
     except sqlite3.OperationalError:
         return None
     if row:
-        db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, _token_hash(token)))
+        db.execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", (now, token_hash(token)))
     return row
 
 def revoke_session(db: sqlite3.Connection, token: str) -> None:
     if isinstance(token, str) and token:
-        db.execute("DELETE FROM sessions WHERE token_hash=?", (_token_hash(token),))
+        db.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash(token),))
 
 def revoke_user_sessions(db: sqlite3.Connection, user_id: int, except_token: str | None = None) -> None:
     if except_token:
         db.execute("DELETE FROM sessions WHERE user_id=? AND token_hash<>?",
-                   (int(user_id), _token_hash(except_token)))
+                   (int(user_id), token_hash(except_token)))
     else:
         db.execute("DELETE FROM sessions WHERE user_id=?", (int(user_id),))
 

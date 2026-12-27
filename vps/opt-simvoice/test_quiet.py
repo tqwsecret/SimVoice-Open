@@ -153,6 +153,15 @@ class QuietApiTests(unittest.TestCase):
             self.assertEqual(self.call("devices/1/quiet", {"quiet_mode": "poweroff"})[0], 200)
             self.assertTrue(self.call("devices/1/quiet")[1]["poweroff_allowed"])
 
+    def test_poweroff_cannot_be_all_day(self):
+        self.set_board()
+        code, _ = self.call("devices/1/quiet", {"quiet_mode": "poweroff", "quiet_start": "08:00", "quiet_end": "08:00"})
+        self.assertEqual(code, 400)
+        # 先设全天静音、再单独切到关机，也不行；原设置不动。
+        self.assertEqual(self.call("devices/1/quiet", {"quiet_mode": "mute", "quiet_start": "08:00", "quiet_end": "08:00"})[0], 200)
+        self.assertEqual(self.call("devices/1/quiet", {"quiet_mode": "poweroff"})[0], 400)
+        self.assertEqual(self.call("devices/1/quiet")[1]["config"]["quiet_mode"], "mute")
+
     def always(self, mode="mute", **extra):
         """设一段「整天都在」的时段：00:00 → 23:59，每天。"""
         body = {"quiet_mode": mode, "quiet_start": "00:00", "quiet_end": "23:59", **extra}

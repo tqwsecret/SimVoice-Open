@@ -244,5 +244,99 @@ class SyncManifestTest(unittest.TestCase):
         self.assertEqual(simvoice_sync.normalize_server("http://a.example.test/"), "https://a.example.test")
 
 
+class SyncDownloadTest(unittest.TestCase):
+    """真的起一个支持 Range 的本机 HTTP 服务器，验证断点续传。"""
+
+    def setUp(self):
+        import hashlib
+        import http.server
+        import pathlib
+        import tempfile
+        import simvoice_sync
+        self.sync = simvoice_sync
+        self.content = bytes(range(256)) * 40
+        self.digest = hashlib.sha256(self.content).hexdigest()
+        self.ranges, self.cut = [], 0
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path.endswith("/manifest"):
+                    body = ("%s  a/b.soc\n" % test.digest).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+                test.ranges.append(start)
+                if start >= len(test.content):
+                    self.send_response(416)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                body = test.content[start:]
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if test.cut:
+                    test.cut -= 1
+                    self.wfile.write(body[:len(body) // 2])
+                    self.close_connection = True
+                    return
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.folder = tempfile.TemporaryDirectory()
+        self.dest = pathlib.Path(self.folder.name)
+        self.part = self.dest / "a" / "b.soc.part"
+        self.part.parent.mkdir()
+        self.saved = simvoice_sync.load_login, simvoice_sync.RETRY_SECONDS
+        simvoice_sync.load_login = lambda: {"server": "http://127.0.0.1:%d" % self.httpd.server_port, "token": "t"}
+        simvoice_sync.RETRY_SECONDS = 0
+
+    def tearDown(self):
+        self.sync.load_login, self.sync.RETRY_SECONDS = self.saved
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.folder.cleanup()
+
+    def run_sync(self):
+        changed = self.sync.sync(self.dest, out=lambda line: None)
+        self.assertEqual((self.dest / "a" / "b.soc").read_bytes(), self.content)
+        self.assertFalse(self.part.exists())
+        return changed
+
+    def test_full_part_left_from_last_time(self):
+        self.part.write_bytes(self.content)
+        self.assertEqual(self.run_sync(), 1)
+        self.assertEqual(self.ranges, [])
+
+    def test_part_longer_than_new_file(self):
+        self.part.write_bytes(b"x" * (len(self.content) + 5))
+        self.run_sync()
+        self.assertEqual(self.ranges[-1], 0)
+
+    def test_broken_connection_resumes(self):
+        self.cut = 2
+        self.run_sync()
+        self.assertEqual(self.ranges, [0, len(self.content) // 2, len(self.content) * 3 // 4])
+
+    def test_wrong_part_is_downloaded_again(self):
+        self.part.write_bytes(b"y" * 100)
+        self.run_sync()
+        self.assertEqual(self.ranges, [100, 0])
+
+    def test_server_unreachable_gives_message(self):
+        self.sync.load_login = lambda: {"server": "http://127.0.0.1:1", "token": "t"}
+        with self.assertRaises(SystemExit) as caught:
+            self.sync.sync(self.dest, out=lambda line: None)
+        self.assertIn("连不上服务器", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

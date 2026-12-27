@@ -59,6 +59,24 @@ class SetupWebValidationTest(unittest.TestCase):
         self.assertIn('没有解析到来访 IP', error)
 
 
+class SiteConfTest(unittest.TestCase):
+    def test_finds_panel_or_plain_nginx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            plain = tmp / 'simvoice'
+            with mock.patch.object(ne, 'NGINX_SITE_DIR', tmp), mock.patch.object(ne, 'PLAIN_SITE', plain):
+                self.assertEqual(ne.site_conf_for('a.example.test'), (None, None))
+                plain.write_text('server {}')
+                self.assertEqual(ne.site_conf_for('a.example.test'), (plain, ne.PLAIN_INC))
+                (tmp / 'a.example.test.conf').write_text('server {}')
+                self.assertEqual(ne.site_conf_for('a.example.test'), (tmp / 'a.example.test.conf', ne.NGINX_INC))
+
+    def test_nginx_command_uses_full_path(self):
+        with mock.patch.object(ne, 'nginx_bin', return_value='/x/nginx'), mock.patch.object(ne.subprocess, 'run') as run:
+            ne.run(['nginx', '-t'])
+        self.assertEqual(run.call_args[0][0], ['/x/nginx', '-t'])
+
+
 class SiteMergeTest(unittest.TestCase):
     def test_merge_adds_new_node_and_keeps_manual(self):
         site = dict(voice_routes={'us1': 'us1.x', 'us3': 'manual.us3.x'},

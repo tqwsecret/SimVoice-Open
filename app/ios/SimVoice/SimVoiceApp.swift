@@ -135,7 +135,7 @@ enum L10n {
         "close": "Close", "off": "Off",
         "短信|messagePlaceholder": "Message",
         // —— 短信
-        "你的短信，随时相连": "Your messages, always connected", "还没有短信": "No messages yet", "回拨": "Call back", "解除和机主的绑定，机主的短信、通话、录音仍留在机主账户里。": "Unbinds it from the owner. Their texts, calls and recordings stay in their account.", "没检测到桥接": "No bridge detected", "这张卡禁止 4G 上网": "4G data is blocked for this SIM", "只支持 2.4 GHz": "2.4 GHz only", "逗号分隔，留空全部转发；/内容/ 为正则。": "Comma-separated; empty forwards everything; /text/ is a regex.", "结束（次日）": "End (next day)", "不响铃、不推送，结束时推一条汇总。": "No ringing or alerts; a summary when it ends.", "对方听到「已关机」，短信开机后补收。": "Callers hear \"switched off\"; texts arrive after it's back on.",
+        "你的短信，随时相连": "Your messages, always connected", "还没有短信": "No messages yet", "回拨": "Call back", "解除和机主的绑定，机主的短信、通话、录音仍留在机主账户里。": "Unbinds it from the owner. Their texts, calls and recordings stay in their account.", "没检测到桥接": "No bridge detected", "这张卡禁止 4G 上网": "4G data is blocked for this SIM", "只支持 2.4 GHz": "2.4 GHz only", "逗号分隔，留空全部转发；/内容/ 为正则。": "Comma-separated; empty forwards everything; /text/ is a regex.", "结束（次日）": "End (next day)", "不响铃、不推送，结束时推一条汇总。开始和结束相同就是全天静音。": "No ringing or alerts; a summary when it ends. Same start and end means all day.", "对方听到「已关机」，短信开机后补收。": "Callers hear \"switched off\"; texts arrive after it's back on.",
         "连接服务后，这里会显示 SimVoice SIM 收到的短信。": "Once connected, messages received by the SimVoice SIM appear here.",
         "新短信": "New message",
         "发送短信": "Send Message",
@@ -687,6 +687,7 @@ enum L10n {
         "当前时区": "Current time zone",
         "时区": "Time zone",
         "静音时自动接听留言": "Take voicemail while silent",
+        "静音时来电仍通知": "Still notify me of calls",
         "现在": "Now",
         "下一次": "Next",
         "提前开机（只结束这一次）": "Power on early (this time only)",
@@ -1703,6 +1704,7 @@ struct QuietConfig: Codable, Equatable {
     var quiet_tz: String
     var quiet_tz_follow: Bool
     var quiet_answer: Bool
+    var quiet_call_notify: Bool?     // 老服务器没有这一项
 }
 struct QuietWindow: Decodable, Equatable { let start: Double; let end: Double }
 struct QuietStatus: Decodable {
@@ -1937,6 +1939,10 @@ struct DeviceQuietView: View {
                     }
                     if draft.quiet_mode == "mute" {
                         Toggle(lang.t("静音时自动接听留言"), isOn: $draft.quiet_answer)
+                        if draft.quiet_call_notify != nil {
+                            Toggle(lang.t("静音时来电仍通知"), isOn: Binding(
+                                get: { draft.quiet_call_notify ?? false }, set: { draft.quiet_call_notify = $0 }))
+                        }
                     }
                 }
             }
@@ -1982,7 +1988,7 @@ struct DeviceQuietView: View {
     private var modeExplanation: String? {
         switch draft.quiet_mode {
         case "mute":
-            return lang.t("不响铃、不推送，结束时推一条汇总。")
+            return lang.t("不响铃、不推送，结束时推一条汇总。开始和结束相同就是全天静音。")
         case "poweroff":
             return lang.t("对方听到「已关机」，短信开机后补收。")
         default:
@@ -2074,6 +2080,7 @@ struct DeviceQuietView: View {
         return ["quiet_mode": config.quiet_mode, "quiet_start": config.quiet_start, "quiet_end": config.quiet_end,
                 "quiet_days": config.quiet_days, "quiet_tz": tz, "quiet_tz_follow": config.quiet_tz_follow,
                 "quiet_answer": config.quiet_answer]
+            .merging(config.quiet_call_notify.map { ["quiet_call_notify": $0] } ?? [:]) { $1 }
     }
 
     private func save(_ payload: [String: Any], done: String) {
@@ -4071,7 +4078,7 @@ struct Preferences: Codable {
             } else {
                 for item in recentInbound where !notified.contains(item.id) {
                     notified.insert(item.id); notifyChanged = true
-                    if shouldPostLocally(item.date) && settings.notify_app && AppNotifier.shared.authorized {
+                    if item.quiet == nil && shouldPostLocally(item.date) && settings.notify_app && AppNotifier.shared.authorized {
                         AppNotifier.shared.post(id:"sms-" + item.id,
                                                 title:L("新短信 · ") + (contactName(for: item.number) ?? item.number),
                                                 body: Self.notificationBody(item.body, empty: L("（空短信）")))
@@ -4090,7 +4097,8 @@ struct Preferences: Codable {
                     // 关掉「新短信与转写完成时通知 App」
                     // 只应该让短信/转写安静，**不能顺带把来电也静音**：那是丢电话，不是去打扰。
                     // 通知权限没给（authorized=false）仍然不发，避免无权限时白排一次本地通知。
-                    if shouldPostLocally(event.date) && AppNotifier.shared.authorized {
+                    // 静音时段的来电由服务器决定要不要通知（「静音时来电仍通知」），这里不再弹。
+                    if event.quiet == nil && shouldPostLocally(event.date) && AppNotifier.shared.authorized {
                         AppNotifier.shared.post(id:"call-" + event.id + "-" + event.state,
                                                 title:(event.state == "missed" ? L("未接来电 · ") : L("来电 · ")) + (contactName(for: event.number) ?? event.number),
                                                 body:event.state == "missed" ? L("这通电话没人接") : L("SimVoice SIM 收到来电，正在响铃"))
@@ -5142,11 +5150,7 @@ struct ConversationView: View {
     }
     private var replyInput: some View {
         HStack(spacing: 8) {
-            TextField(placeholder, text: $draft, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Color(.secondarySystemBackground), in: Capsule())
-                .overlay(Capsule().stroke(Color.secondary.opacity(0.2)))
+            MessageInput(placeholder: placeholder, text: $draft)
             Button { Task { await send() } } label: {
                 Image(systemName: "arrow.up.circle.fill").font(.system(size: 30))
                     .foregroundStyle(canSend ? Color("AccentColor") : Color.secondary)
@@ -5156,7 +5160,11 @@ struct ConversationView: View {
     private func send() async {
         let text = draft
         let error = await store.reply(number: number, body: text, filter: deviceFilter)
-        if error == nil, draft == text { draft = "" }
+        if error == nil {
+            if draft == text { draft = "" }
+            // 发送途中退出了会话页：上面那句对已关掉的页面不起作用，存着的草稿要直接清，免得回来又发一遍。
+            if store.replyDrafts[number] == text { store.replyDrafts[number] = nil }
+        }
         sendError = error
     }
 }
@@ -5322,11 +5330,7 @@ struct ComposeView: View {
                 }.padding(.horizontal, 16).padding(.bottom, 2)
             }
             HStack(spacing: 8) {
-                TextField(lang.t("短信", "短信|messagePlaceholder"), text:$store.draftBody, axis: .vertical)
-                    .lineLimit(1...4)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Color(.secondarySystemBackground), in: Capsule())
-                    .overlay(Capsule().stroke(Color.secondary.opacity(0.2)))
+                MessageInput(placeholder: lang.t("短信", "短信|messagePlaceholder"), text: $store.draftBody)
                 Button {
                     // 发送成功后立刻离开撰写页、进入这段会话（失败时留在原地，正文不丢，方便重试）。
                     Task {

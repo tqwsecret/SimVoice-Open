@@ -355,18 +355,29 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var syncing = false
+
     @objc private func syncClicked() {
+        // 菜单会自动把有动作的项恢复成可点，要自己挡住第二次，不然两个下载写同一个文件
+        guard !syncing else { return }
+        syncing = true
         syncItem.isEnabled = false
         syncItem.title = text("正在同步…", "Syncing…")
         Task { @MainActor in
             defer {
+                self.syncing = false
                 self.syncItem.isEnabled = true
                 self.syncItem.title = text("同步升级脚本和烧录包", "Sync Scripts and Firmware")
                 self.refreshAccount()
             }
             do {
-                let (total, changed) = try await AccountSync.sync { _ in }
-                self.addLog("[Sync] \(total) files, \(changed) updated")
+                let (total, changed, failed) = try await AccountSync.sync { _ in }
+                self.addLog("[Sync] \(total) files, \(changed) updated, \(failed) failed")
+                guard failed == 0 else {
+                    self.showNotice(text("更新了 \(changed) 个，还有 \(failed) 个没下好。再点一次同步会接着下。",
+                                         "\(changed) updated, \(failed) not downloaded. Sync again to continue."))
+                    return
+                }
                 self.showNotice(text("同步完成：\(total) 个文件，更新 \(changed) 个。", "Done: \(total) files, \(changed) updated."))
                 NSWorkspace.shared.open(AccountSync.destination)
             } catch {

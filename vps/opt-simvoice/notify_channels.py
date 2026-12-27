@@ -84,6 +84,8 @@ def init(db):
         id TEXT NOT NULL, channel TEXT NOT NULL, owner_id INTEGER NOT NULL, message TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0,
         created_at REAL NOT NULL, sent_at REAL, error TEXT NOT NULL DEFAULT '', PRIMARY KEY(id, channel))""")
+    if "retry_at" not in {row[1] for row in db.execute("PRAGMA table_info(notify_outbox)")}:
+        db.execute("ALTER TABLE notify_outbox ADD COLUMN retry_at REAL NOT NULL DEFAULT 0")
 
 
 # ------------------------------------------------------------------ 校验
@@ -385,6 +387,16 @@ SENDERS = {"wecom": send_wecom, "serverchan": send_serverchan, "feishu": send_fe
            "dingtalk": send_dingtalk, "email": send_email, "custom": send_custom}
 
 
+# 断网、限流、对方服务器出错：不算次数，隔一会儿再试（最多 10 分钟一次），满 6 小时才放弃。
+UNREACHABLE = "连不上对方服务器"
+RETRY_SECONDS = 6 * 3600
+TRANSIENT_RE = re.compile(UNREACHABLE + r"|平台返回 HTTP (429|5[0-9]{2})")
+
+
+def retry_delay(attempts):
+    return min(5 * 2 ** min(attempts, 10), 600)
+
+
 def deliver(channel, config, message):
     """发一条。成功返回 None；失败返回一句不含密钥的说明。"""
     try:
@@ -398,7 +410,7 @@ def deliver(channel, config, message):
     except urllib.error.HTTPError as error:
         return "平台返回 HTTP %s" % error.code
     except (urllib.error.URLError, OSError):
-        return "连不上对方服务器"
+        return UNREACHABLE
     except Exception as error:
         return "发送失败（%s）" % type(error).__name__
 
@@ -412,9 +424,9 @@ def run(connection, allowed):
         db.execute("DELETE FROM notify_outbox WHERE status!='queued' AND created_at<?",
                    (time.time() - SENT_KEEP_SECONDS,))
         rows = [dict(row) for row in db.execute(
-            "SELECT o.id,o.channel,o.owner_id,o.message,c.config,c.enabled FROM notify_outbox o "
+            "SELECT o.id,o.channel,o.owner_id,o.message,o.attempts,o.created_at,c.config,c.enabled FROM notify_outbox o "
             "LEFT JOIN notify_channel c ON c.owner_id=o.owner_id AND c.channel=o.channel "
-            "WHERE o.status='queued' ORDER BY o.created_at LIMIT ?", (SEND_LIMIT_PER_RUN,))]
+            "WHERE o.status='queued' AND o.retry_at<=? ORDER BY o.created_at LIMIT ?", (time.time(), SEND_LIMIT_PER_RUN))]
     for row in rows:
         key = (row["id"], row["channel"])
         if not row["enabled"] or not allowed(row["owner_id"]):
@@ -430,7 +442,12 @@ def run(connection, allowed):
                 db.execute("UPDATE notify_outbox SET status='sent',sent_at=?,error='',message='' "
                            "WHERE id=? AND channel=?", (time.time(),) + key)
             else:
-                db.execute("UPDATE notify_outbox SET attempts=attempts+1,error=?,"
-                           "status=CASE WHEN attempts+1>=? THEN 'failed' ELSE 'queued' END,"
-                           "message=CASE WHEN attempts+1>=? THEN '' ELSE message END WHERE id=? AND channel=?",
-                           (error, ATTEMPTS, ATTEMPTS) + key)
+                now, tries = time.time(), row["attempts"] + 1
+                if TRANSIENT_RE.fullmatch(error):
+                    failed, wait = now - row["created_at"] >= RETRY_SECONDS, retry_delay(tries)
+                else:
+                    failed, wait = tries >= ATTEMPTS, 0
+                db.execute("UPDATE notify_outbox SET attempts=?,error=?,status=?,message=?,retry_at=? "
+                           "WHERE id=? AND channel=?",
+                           (tries, error, "failed" if failed else "queued", "" if failed else row["message"],
+                            now + wait) + key)

@@ -720,6 +720,8 @@ enum SipCallEvent {
     }
 
     private func handleRegisterResponse(_ response: SipMessage) {
+        // 只认最近一次 REGISTER 的答复：退到后台又马上回来时，注销的 401 会被当成新注册的答复而误报失败。
+        guard response.cseq.number == registerCSeq else { return }
         let unregistering = lastRegisterExpires == 0
         let code = response.status
         if code < 200 { return }

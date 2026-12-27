@@ -1,4 +1,4 @@
-import tempfile,unittest,json,os
+import tempfile,unittest,json,os,time
 from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
 import server,voice_storage as storage,transcription as jobs,tg_notify
@@ -89,10 +89,30 @@ class TelegramNotifyTests(unittest.TestCase):
   rows=self.rows();self.assertEqual((rows[0]['status'],rows[0]['attempts'],rows[0]['error']),('sent',0,''));self.assertTrue(rows[0]['sent_at'])
  def test_sender_bounded_retries_then_failed(self):
   self.transcribe();tg_notify.notify(self.root,self.ident)
-  with patch.object(tg_notify,'send',return_value='network'):
+  with patch.object(tg_notify,'send',return_value='http_400'):
    for _ in range(3):tg_notify.run(self.root)
-  rows=self.rows();self.assertEqual((rows[0]['status'],rows[0]['attempts'],rows[0]['error']),('failed',3,'network'))
+  rows=self.rows();self.assertEqual((rows[0]['status'],rows[0]['attempts'],rows[0]['error']),('failed',3,'http_400'))
   with patch.object(tg_notify,'send',return_value=None):tg_notify.run(self.root)
+  self.assertEqual(self.rows()[0]['status'],'failed')
+ def test_outage_keeps_message_and_does_not_block_others(self):
+  self.transcribe();tg_notify.notify(self.root,self.ident)
+  def due():
+   with storage.connection(self.root) as db:db.execute('UPDATE tg_outbox SET retry_at=0')
+  for error in ('network','http_429','http_502','network','network'):
+   due()
+   with patch.object(tg_notify,'send',return_value=error):tg_notify.run(self.root)
+  row=self.rows()[0];self.assertEqual((row['status'],row['attempts']),('queued',5));self.assertGreater(row['retry_at'],time.time()+60)
+  # 等重试期间：不重复发它，后面的照常发。
+  with storage.connection(self.root) as db:db.execute("INSERT INTO tg_outbox(id,message,created_at) VALUES('later','x',?)",(time.time(),))
+  with patch.object(tg_notify,'send',return_value=None) as sender:tg_notify.run(self.root)
+  self.assertEqual([c.args[0] for c in sender.call_args_list],['x'])
+  due()
+  with patch.object(tg_notify,'send',return_value=None):tg_notify.run(self.root)
+  self.assertEqual({r['status'] for r in self.rows()},{'sent'})
+ def test_outage_gives_up_after_six_hours(self):
+  self.transcribe();tg_notify.notify(self.root,self.ident)
+  with storage.connection(self.root) as db:db.execute('UPDATE tg_outbox SET created_at=created_at-?',(tg_notify.RETRY_SECONDS+1,))
+  with patch.object(tg_notify,'send',return_value='network'):tg_notify.run(self.root)
   self.assertEqual(self.rows()[0]['status'],'failed')
  def test_interrupted_send_is_not_resent(self):
   # 这条原来叫 test_one_message_per_run_and_interrupted_recovery，断言的是
@@ -153,7 +173,7 @@ class TelegramNotifyTests(unittest.TestCase):
   with patch.object(tg_notify,'push_transcript_apns') as push, patch.object(tg_notify,'send',return_value='network'):
    for _ in range(3):tg_notify.run(self.root)
   self.assertEqual(push.call_count,1)
-  self.assertEqual(self.rows()[0]['status'],'failed')
+  self.assertEqual(self.rows()[0]['status'],'queued')
 
  def test_deleted_tg_queue_does_not_reset_phone_push(self):
   self.transcribe();tg_notify.notify(self.root,self.ident)

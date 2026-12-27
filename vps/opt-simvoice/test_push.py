@@ -5,6 +5,7 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -64,6 +65,12 @@ class PushTest(unittest.TestCase):
         self.assertEqual(self.tokens(), [(TOKEN_A, 1, "alert")])
         self.assertEqual(self.call("push/unregister", {"token": TOKEN_A})[0], 200)
         self.assertEqual(self.tokens(), [])
+
+    def test_unregister_bad_token_does_not_lock_database(self):
+        # 曾经：token 不合法时写事务没结束就去写策略，自己锁自己 10 秒，全站写不进。
+        begin = time.monotonic()
+        self.assertEqual(self.call("push/unregister", {"token": "bad"})[0], 200)
+        self.assertLess(time.monotonic() - begin, 5)
 
     def test_voip_token_is_separate_from_alert(self):
         """【PushKit】VoIP token 与普通通知 token 并存、互不覆盖（同一台手机两个 token 不同）。"""
@@ -210,6 +217,46 @@ class PushTest(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][0], [TOKEN_A])
 
+    def test_only_the_phone_whose_app_is_open_is_skipped(self):
+        """网页或另一台手机开着，不能让这台手机收不到；开着的那台之后没再来取，就补推。"""
+        phone = self.register("user@example.com")
+        self.call("push/register", {"token": TOKEN_A}, token=phone)
+        with server.connect(self.path) as db:
+            db.execute("UPDATE sessions SET last_seen=0")
+            db.commit()
+        other = self.call("auth/login", {"email": "user@example.com", "password": "password123"}, token="")[1]["token"]
+        self.call("push/register", {"token": TOKEN_B}, token=other)
+        sent, timers = [], []
+
+        class Timer:
+            def __init__(self, delay, run, args):
+                self.fire = lambda: run(*args)
+                timers.append(self)
+            def start(self):
+                pass
+
+        def push():
+            with server.connect(self.path) as db:
+                server.notify_push(db, self.path, 2, "t", "b", "id")
+
+        with mock.patch.object(server.apns, "configured", return_value=True), \
+             mock.patch.object(server.apns, "enqueue", side_effect=lambda *a, **k: sent.append(a[0])), \
+             mock.patch.object(server.threading, "Timer", Timer):
+            push()
+            self.assertEqual(sent, [[TOKEN_A]])
+            timers[0].fire()                                    # 那台没再来过：其实已经锁屏，补推
+            self.assertEqual(sent, [[TOKEN_A], [TOKEN_B]])
+            push()
+            self.call("messages", token=other)                  # 那台又来取过：不补
+            timers[1].fire()
+            self.assertEqual(sent, [[TOKEN_A], [TOKEN_B], [TOKEN_A]])
+            with server.connect(self.path) as db:               # 老记录不知道是哪个会话：一律推
+                db.execute("UPDATE push_tokens SET session_hash=NULL")
+                db.commit()
+            push()
+            self.assertEqual(sorted(sent[-1]), [TOKEN_A, TOKEN_B])
+            self.assertEqual(len(timers), 2)
+
     def test_push_skipped_without_apns_configuration(self):
         self.call("push/register", {"token": TOKEN_A})
         sent = []
@@ -272,6 +319,39 @@ class PushTest(unittest.TestCase):
         other = self.register("other@example.com")
         self.assertEqual(self.call("calls/state?id=" + event, token=other), (200, {"state": None}))
         self.assertEqual(self.call("calls/state?id=bad%20id")[0], 400)
+
+    def test_late_or_repeated_ringing_does_not_ring_phones(self):
+        """板子断网后补报的响铃只发普通通知；已接听后重发的响铃不改状态、不再叫手机。"""
+        self.call("push/register", {"token": TOKEN_A, "kind": "voip"})
+        alerts = []
+        with mock.patch.object(server, "notify_push", side_effect=lambda *a, **k: alerts.append(a[3:5])):
+            self.assertEqual(self._drive_call(["ringing"], ident="b:call:%d" % (time.time() - 3600)), [])
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("断网期间", alerts[0][1])
+            # 刚响的、以及板子没对上时的（2000 年）照常振铃
+            self.assertEqual(len(self._drive_call(["ringing"], ident="b:call:%d" % (time.time() - 5))), 1)
+            self.assertEqual(len(self._drive_call(["ringing"], ident="b:call:0946684800")), 1)
+        self.assertEqual(len(self._drive_call(["ringing", "answered", "ringing"], ident="call:again")), 1)
+        self.assertEqual(self.call("calls/state?id=device:call:again")[1]["state"], "answered")
+
+    def test_hidden_number_still_rings_and_is_recorded(self):
+        self.call("push/register", {"token": TOKEN_A, "kind": "voip"})
+        voip = self._drive_call(["ringing", "missed"], ident="call:hidden", number="")
+        self.assertEqual([v[0][1] for v in voip], ["未知号码"])
+        self.assertEqual(self.call("calls?after=0")[1]["items"][-1]["number"], "未知号码")
+        self.assertEqual(self.call("device/incoming", {"id": "s:hidden", "number": "", "body": "x"}, token=DEVICE)[0], 200)
+        self.assertEqual(self.call("messages")[1][0]["number"], "未知号码")
+
+    def test_call_without_end_is_closed_after_a_day(self):
+        self._drive_call(["ringing", "answered"], ident="call:open")
+        self._drive_call(["ringing"], ident="call:open2")
+        self.call("messages")
+        self.assertEqual(self.call("calls/state?id=device:call:open")[1]["state"], "answered")
+        with server.connect(self.path) as db:
+            db.execute("UPDATE calls SET created_at='2026-01-01T00:00:00+00:00'")
+            db.commit()
+        self.assertEqual(self.call("calls/state?id=device:call:open")[1]["state"], "ended")
+        self.assertEqual(self.call("calls/state?id=device:call:open2")[1]["state"], "missed")
 
     def test_no_cancel_without_prior_ringing(self):
         """没见过响铃直接报终态（乱序/补报）：什么推送都不发——那台手机根本没弹过界面。"""

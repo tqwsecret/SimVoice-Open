@@ -211,6 +211,10 @@ def cycle(root=ROOT):
         sync_state(root)
     except Exception as error:
         print('state sync failed: %s: %s' % (type(error).__name__, error), file=sys.stderr, flush=True)
+    # 扁平部署的老节点只更新本文件，voice_storage 可能还是旧版，没有这个函数就跳过。
+    recover = getattr(storage, 'recover_stale', None)
+    if recover:
+        recover(root)
     for item in pending(root):
         try:
             ok = upload(root, item)

@@ -37,6 +37,17 @@ class PlanSiteTest(unittest.TestCase):
         self.assertIn("  server_name us1.example.test;", out)   # 只剩它一个的不动
 
 
+class TunnelTest(unittest.TestCase):
+    def test_tunnel_follows_new_host_with_same_key(self):
+        from node_rename import retarget_tunnel
+        unit = "ExecStart=/usr/bin/ssh -N -L 127.0.0.1:18090:127.0.0.1:8088 wstunnel@hk.example.test\nRestart=always\n"
+        unit, known = retarget_tunnel(unit, "other ssh-ed25519 X\nhk.example.test ssh-ed25519 KEY\n",
+                                      "hk.example.test", "hk2.example.test")
+        self.assertIn("wstunnel@hk2.example.test\n", unit)
+        self.assertIn("hk2.example.test ssh-ed25519 KEY\n", known)
+        self.assertEqual(retarget_tunnel(unit, known, "hk.example.test", "hk2.example.test"), (unit, known))
+
+
 class RunTest(unittest.TestCase):
     def test_missing_command_does_not_crash(self):
         from node_rename import run

@@ -67,4 +67,16 @@ class TranscriptionTests(unittest.TestCase):
   self.assertEqual(len(seen),3)
   self.assertLessEqual(max(seen),45)    # 超过约 70 秒的一段会被 448M 内存上限杀掉
   self.assertAlmostEqual(sum(seen),100,places=2)
+ def test_sanitize_keeps_numbers(self):
+  for text in ('一共是10000','电话是13800000000','我的尾号8888','886652'):self.assertEqual(worker.sanitize(text,'zh'),text)
+  self.assertEqual(worker.sanitize('1'*24,'zh'),'')          # 真复读仍然丢掉
+ def test_recording_left_by_crash_is_finished(self):
+  import os,time,wave
+  file=storage.path(self.root,self.ident)
+  with wave.open(str(file),'wb') as wav:wav.setparams((1,2,8000,0,'NONE',''));wav.writeframes(b'\0\0'*8000)
+  self.assertEqual(storage.recover_stale(self.root),0)        # 还在通话
+  later=time.time()+7200
+  os.utime(file,(later-60,later-60));self.assertEqual(storage.recover_stale(self.root,now=later),0)   # 长通话，文件还在写
+  os.utime(file,(later-4000,later-4000));self.assertEqual(storage.recover_stale(self.root,now=later),1)
+  self.assertEqual(storage.listing(self.root)[0]['duration'],1.0)
 if __name__=='__main__':unittest.main()

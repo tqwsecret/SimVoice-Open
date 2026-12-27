@@ -80,6 +80,13 @@ class IsolationTest(unittest.TestCase):
         with wave.open(str(voice_storage.path(self.root, ident)), "wb") as f:
             f.setnchannels(1); f.setsampwidth(2); f.setframerate(8000); f.writeframes(b"\0\0" * 8000)
 
+    def test_split_emoji_is_joined_and_huge_cursor_rejected(self):
+        self.assertEqual(server.safe_text("hi \ud83d\ude00"), "hi \U0001F600")
+        self.assertEqual(server.safe_text("hi \ud83d"), "hi \ufffd")
+        self.assertEqual(server.safe_text("\u4f60\u597d \U0001F600"), "\u4f60\u597d \U0001F600")
+        for route in ("sync", "calls", "deletions"):
+            self.assertEqual(self.call(route + "?after=" + "9" * 40)[0], 400)
+
     def test_device_messages_and_status_are_isolated(self):
         code, poll = self.call("device/poll", {"ready": True}, token=self.device2_token)
         self.assertEqual(code, 200)

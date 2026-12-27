@@ -1138,17 +1138,52 @@ def drop_push_tokens(path, tokens, voice_root=None):
     except Exception as error:
         print("drop_push_tokens: write_policy failed (will retry on next dead token): %s" % error)
 
-def app_recently_active(db, owner_id, seconds=15.0):
-    """这台账号最近有没有 App 在轮询（resolve_session 每次请求都会写 sessions.last_seen）。
+STALE_RING_SECONDS = 90     # 板子断网后补报的「响铃」超过这么久：电话早就结束了，不能再让手机响
+STALE_RING_MAX = 30 * 86400 # 差得更多说明板子当时没对上时，不能当补报
+OPEN_CALL_MAX = 86400       # 一直没等到「结束」的通话，过这么久自动收尾
 
-    有 → 手机就在前台/后台活着，原有的本地通知马上会弹，服务器不必再推一次（避免重复通知）；
-    没有 → App 被挂起或被杀，这时候才需要 APNs。
+def stale_ring_age(event, now=None):
+    """这条响铃是多久以前的：事件 id 末尾是来电那一刻的时间戳。不是补报 / 判断不了返回 None。"""
+    match = re.search(r":call:([0-9]{10})$", event)
+    if not match:
+        return None
+    age = (time.time() if now is None else now) - int(match[1])
+    return age if STALE_RING_SECONDS < age < STALE_RING_MAX else None
+
+APP_ACTIVE_SECONDS = 15.0    # 这么久内轮询过就当 App 还开着
+PUSH_RECHECK_SECONDS = 20.0  # 跳过的手机过这么久复查：之后没再来取过（刚锁屏 / 刚被挂起）就补推
+
+def split_active_tokens(db, owner_id, seconds=APP_ACTIVE_SECONDS):
+    """把这个账号的通知 token 分成（现在就推的, 先不推的）。
+
+    只看**登记这个 token 的那台手机自己**的会话（resolve_session 每次请求都写 sessions.last_seen）：
+    App 正开着 → 它自己会弹本地通知，先不推。网页或另一台手机开着，不影响这台。
+    不知道是哪个会话的（老记录，App 下次启动会重新登记）一律推：宁可多一条，不能漏。
     """
+    now, push, skip = time.time(), [], []
     try:
-        row = db.execute("SELECT MAX(last_seen) FROM sessions WHERE user_id=?", (int(owner_id),)).fetchone()
+        rows = db.execute("SELECT p.token, s.last_seen FROM push_tokens p LEFT JOIN sessions s "
+                          "ON s.token_hash=p.session_hash AND s.user_id=p.user_id "
+                          "WHERE p.user_id=? AND p.kind='alert'", (int(owner_id),)).fetchall()
     except (sqlite3.OperationalError, TypeError):
-        return False
-    return bool(row and row[0] and time.time() - row[0] < seconds)
+        return [], []
+    for token, seen in rows:
+        (skip if seen and now - seen < seconds else push).append(token)
+    return push, skip
+
+def push_if_not_fetched(path, owner_id, tokens, since, title, body, ident, voice_root=None):
+    """复查先前跳过的手机：since 之后会话再没来过，说明 App 其实已经被挂起，补推一条。"""
+    try:
+        with connect(path) as db:
+            seen = {row[0]: row[1] or 0 for row in db.execute(
+                "SELECT p.token, s.last_seen FROM push_tokens p LEFT JOIN sessions s "
+                "ON s.token_hash=p.session_hash AND s.user_id=p.user_id "
+                "WHERE p.user_id=? AND p.kind='alert'", (int(owner_id),))}
+        missed = [token for token in tokens if token in seen and seen[token] <= since]
+        if missed:
+            apns.enqueue(missed, title, body, ident, on_dead=lambda dead: drop_push_tokens(path, dead, voice_root))
+    except Exception as error:
+        print("push recheck failed: %s" % type(error).__name__)
 
 def notification_body(text, empty="（空短信）"):
     """推送正文：与原短信一致，太长就截断（通知中心不会显示超长内容）。"""
@@ -1179,7 +1214,7 @@ def notify_app_enabled(db, owner_id):
 
 def notify_push(db, path, owner_id, title, body, ident=None, respect_app_setting=True, voice_root=None,
                 even_if_active=False):
-    """把一个提醒推给这个账号的手机。没配置 APNs、没登记 token、或 App 正在轮询时都直接跳过。
+    """把一个提醒推给这个账号的手机。没配置 APNs、没登记 token 时跳过；App 正开着的那台先不推，稍后复查。
 
     respect_app_setting=False 只给「来电响铃兜底」用：那是通话能力的一部分，不受普通通知开关影响。
     even_if_active=True：App / 网页开着也推（静音中的来电它们自己不提醒）。
@@ -1188,12 +1223,14 @@ def notify_push(db, path, owner_id, title, body, ident=None, respect_app_setting
         return
     if respect_app_setting and not notify_app_enabled(db, owner_id):
         return
-    if not even_if_active and app_recently_active(db, owner_id):
-        return
-    tokens = push_tokens_for(db, owner_id)
-    if not tokens:
-        return
-    apns.enqueue(tokens, title, body, ident, on_dead=lambda dead: drop_push_tokens(path, dead, voice_root))
+    tokens, active = (push_tokens_for(db, owner_id), []) if even_if_active else split_active_tokens(db, owner_id)
+    if tokens:
+        apns.enqueue(tokens, title, body, ident, on_dead=lambda dead: drop_push_tokens(path, dead, voice_root))
+    if active:
+        timer = threading.Timer(PUSH_RECHECK_SECONDS, push_if_not_fetched,
+                                (path, owner_id, active, time.time(), title, body, ident, voice_root))
+        timer.daemon = True
+        timer.start()
 
 def register_legacy_device(path, device_token):
     """把环境变量里的旧『单一设备密钥』登记为设备 1 —— 老设备/老 App 一行不改就能继续用。
@@ -2194,6 +2231,8 @@ def safe_text(value):
     # 这里把无法编码的字符统一替换成 '?' 占位，保证内容一定能存下、队列不被堵死。
     if not isinstance(value, str):
         return value
+    # 表情被拆成高低两半分别编码时（CESU-8）先拼回一个字符，真正残缺的半个才换成替换符。
+    value = value.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
     return value.encode("utf-8", "replace").decode("utf-8")
 
 def device_quiet(voice_root, device, now=None):
@@ -2341,6 +2380,14 @@ def gateway_line(gateway):
 def sms_telegram_text(number, body, source_time, own, info="", gateway=""):
     return ("📩\n" + gateway_line(gateway) + "本机号码: " + (own or "未知") + " 新短信\n"
             + (info or "") + "\n发送号码：" + number + "\n发送时间：" + (source_time or "") + "\n" + body)
+
+UNKNOWN_NUMBER = "未知号码"   # App / 网页也认这个写法
+
+def remote_number(value):
+    """板子报上来的对方号码。隐藏号码是空串：不能拒收，否则板子会把这通来电 / 这条短信丢掉。"""
+    if not isinstance(value, str):
+        raise ValueError()
+    return "".join(c for c in safe_text(value) if ord(c) >= 32).strip()[:80] or UNKNOWN_NUMBER
 
 def call_telegram_text(number, state, source_time, own="", info="", gateway=""):
     label = {"ringing": "来电", "missed": "未接来电", "ended": "已挂断", "quiet": "静音来电"}.get(state, "通话事件")
@@ -2658,6 +2705,9 @@ def init(path, owner_email=None):
             db.execute("ALTER TABLE push_tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'alert'")
         if "cancel_voip" not in {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}:
             db.execute("ALTER TABLE push_tokens ADD COLUMN cancel_voip INTEGER NOT NULL DEFAULT 0")
+        # 这个 token 是哪个登录会话登记的：「App 正开着就不推」要按每台手机各自判断。
+        if "session_hash" not in {row[1] for row in db.execute("PRAGMA table_info(push_tokens)")}:
+            db.execute("ALTER TABLE push_tokens ADD COLUMN session_hash TEXT")
         # 短信/通话写入时同时记 owner_id：查询直接按账号过滤，
         # 不依赖每次 JOIN 设备表（设备以后可以转移/删除，历史记录归属不变）。
         for table in ("messages", "calls"):
@@ -2891,6 +2941,10 @@ def expire(db):
     db.execute("UPDATE messages SET status='expired' WHERE status='queued' AND "
                "COALESCE(expires_at, COALESCE(CAST(strftime('%s', created_at) AS REAL), ?) + 600) < ?",
                (now, now))
+    # 板子没报上「结束」的通话（断电等）：不然 App 里一直是「通话中」，也删不掉。
+    cutoff = datetime.fromtimestamp(now - OPEN_CALL_MAX, timezone.utc).isoformat()
+    db.execute("UPDATE calls SET state=CASE state WHEN 'answered' THEN 'ended' ELSE 'missed' END "
+               "WHERE state IN ('ringing','answered') AND created_at < ?", (cutoff,))
 
 # 远程升级的最小可用闭环：
 #   设备（libfota2）→ GET /v1/fota/check?imei=..&version=..&firmware_name=..
@@ -3947,7 +4001,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         after = int(parse_qs(query.query).get("after", ["0"])[0])
                         # 新版 App 带 deleted=1：回收站进出也同步（带 deleted_at）；老版本只看没删的。
                         with_deleted = parse_qs(query.query).get("deleted", [""])[0] == "1"
-                        if after < 0: raise ValueError()
+                        if not 0 <= after < 2**63: raise ValueError()   # SQLite 整数上限
                     except ValueError:
                         self.reply(400, {"error": "游标无效"}); return
                     # 所有账号（含管理员）只同步自己的短信；管理员看别人的走 /v1/admin/devices/{id}/messages
@@ -4000,7 +4054,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         if query.path != "/v1/calls":
                             self.reply(404, {}); return
                         after = int(parse_qs(query.query).get("after", ["0"])[0])
-                        if after < 0: raise ValueError()
+                        if not 0 <= after < 2**63: raise ValueError()   # SQLite 整数上限
                     except ValueError:
                         self.reply(400, {"error": "游标无效"}); return
                     rows = db.execute("SELECT cc.seq,cc.id,cc.state,cc.at FROM call_changes cc "
@@ -4022,7 +4076,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 elif urlsplit(self.path).path == "/v1/deletions":
                     try:
                         after = int(parse_qs(urlsplit(self.path).query).get("after", ["0"])[0])
-                        if after < 0: raise ValueError()
+                        if not 0 <= after < 2**63: raise ValueError()   # SQLite 整数上限
                     except ValueError:
                         self.reply(400, {"error": "游标无效"}); return
                     items, cursor, more, reset = device_admin.deletions_since(db, self.user_id, after)
@@ -4172,12 +4226,13 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         name = data.get("name") if isinstance(data.get("name"), str) else ""
                         cancel_voip = 1 if kind == "voip" and data.get("cancel_voip") is True else 0
                         now = time.time()
-                        db.execute("INSERT INTO push_tokens(token,user_id,name,kind,cancel_voip,created_at,updated_at) "
-                                   "VALUES(?,?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET "
+                        session_hash = auth.token_hash(self.bearer) if self.auth_kind == "session" else None
+                        db.execute("INSERT INTO push_tokens(token,user_id,name,kind,cancel_voip,created_at,updated_at,session_hash) "
+                                   "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(token) DO UPDATE SET "
                                    "user_id=excluded.user_id, name=excluded.name, kind=excluded.kind, "
-                                   "cancel_voip=excluded.cancel_voip, "
+                                   "cancel_voip=excluded.cancel_voip, session_hash=excluded.session_hash, "
                                    "updated_at=excluded.updated_at",
-                                   (device_token_value, self.user_id, name[:60], kind, cancel_voip, now, now))
+                                   (device_token_value, self.user_id, name[:60], kind, cancel_voip, now, now, session_hash))
                         db.commit()
                         write_policy(path, voice_root, owner_id)
                         self.reply(200, dict(ok=True)); return
@@ -4188,7 +4243,8 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                                 and apns.TOKEN_RE.fullmatch(device_token_value.lower()):
                             db.execute("DELETE FROM push_tokens WHERE token=? AND user_id=?",
                                        (device_token_value.lower(), self.user_id))
-                            db.commit()
+                        # token 不合法也要先结束写事务：write_policy 另开连接，否则自己锁自己 10 秒，全站写不进。
+                        db.commit()
                         # 解绑同样要刷新策略：旧 token 从策略里消失，转写发送器不再用它。
                         write_policy(path, voice_root, owner_id)
                         self.reply(200, dict(ok=True)); return
@@ -4346,8 +4402,9 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                                          (ident, self.user_id)).fetchone()
                         if row and row["state"] in ("ringing", "answered"):
                             self.reply(409, {"error": "通话进行中，结束后再删"}); return
-                        _delete_rows(db, "call_changes", "id", [ident])
-                        db.execute("DELETE FROM calls WHERE id=? AND owner_id=?", (ident, self.user_id))
+                        if row:   # 不是自己的（别人的、共享给我的）什么都不动，不能把机主的同步记录删掉
+                            _delete_rows(db, "call_changes", "id", [ident])
+                            db.execute("DELETE FROM calls WHERE id=? AND owner_id=?", (ident, self.user_id))
                         db.commit()
                         self.reply(200, dict(ok=True, deleted=1 if row else 0))
                         return
@@ -4831,6 +4888,10 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                                     self.reply(400, {"error": block, "code": "poweroff_not_allowed"}); return
                             current = voice_storage.device_settings(voice_root, target)
                             merged = {**current, **changes}
+                            final = quiet.config(merged)
+                            if final["quiet_mode"] == "poweroff" and final["quiet_start"] == final["quiet_end"]:
+                                # 静音可以全天；关机全天等于板子再也不开机，排队的短信也永远发不出去。
+                                self.reply(400, {"error": "定时关机的开始和结束时间不能相同"}); return
                             if data.get("skip_current") is True:
                                 window = quiet.current_window(merged)
                                 if window:
@@ -4889,7 +4950,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         self.reply(200, dict(ok=True))
                     else:
                         self.reply(404, {"error": "接口不存在"})
-            except (ValueError, TypeError, AttributeError) as error:
+            except (ValueError, TypeError, AttributeError, OverflowError) as error:
                 # 自己写的中文原因（「请输入包含国家代码的号码」等）告诉用户；Python 自带的英文报错不外露。
                 reason = str(error) if type(error) is ValueError and re.match("[\u4e00-\u9fff]|WiFi |IMEI ", str(error)) else ""
                 self.reply(400, {"error": reason or "请求格式或内容无效"})
@@ -5306,9 +5367,11 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 if row["device_id"] != device:
                     self.reply(403, {"error": "这条命令不属于这台设备"}); return
                 # 送达报告已经先到、把状态推进成 delivered / undelivered：板子重报 submitted 不能把它改回去。
-                if row["status"] in ("delivered", "undelivered") and status == "submitted":
-                    sms_delivery.note_parts(db, device, row["id"], row["number"], data.get("refs"))
-                    db.commit()
+                # 重启后补报的 unknown / failed 也一样：运营商的报告更准。
+                if row["status"] in ("delivered", "undelivered"):
+                    if status == "submitted":
+                        sms_delivery.note_parts(db, device, row["id"], row["number"], data.get("refs"))
+                        db.commit()
                     self.reply(200, dict(ok=True)); return
                 if row["status"] in ("submitted", "failed") and row["status"] != status:
                     self.reply(409, {"error": "终态不能改变"}); return
@@ -5329,8 +5392,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 event, number, body = data.get("id"), data.get("number"), data.get("body")
                 if not isinstance(event, str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,100}", event):
                     raise ValueError()
-                if not isinstance(number, str) or not 0 < len(number) <= 80 or any(ord(c)<32 for c in number):
-                    raise ValueError()
+                number = remote_number(number)
                 if not isinstance(body, str):
                     raise ValueError()
                 body = safe_text(body)   # 去掉孤立代理字符，避免后面 encode/入库抛 UnicodeEncodeError 被误判 400
@@ -5371,16 +5433,17 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                                                            relay_gateway(db, device)),
                                          self.user_id)
                     # 手机不在线（没在轮询）时推一条；在线则由 App 的本地通知负责。
-                    notify_push(db, path, self.user_id, "新短信 · " + number,
-                                notification_body(body), event, voice_root=voice_root)
+                    # 共享了这台板子的账号也看得到这条短信，一样要通知。
+                    for reader in [self.user_id] + share_users(db, device):
+                        notify_push(db, path, reader, "新短信 · " + number,
+                                    notification_body(body), event, voice_root=voice_root)
                 self.reply(200, dict(ok=True))
             elif self.path == "/v1/device/call":
                 event = data.get("id")
                 if not isinstance(event, str) or not re.fullmatch(r"[A-Za-z0-9:_-]{1,100}", event):
                     raise ValueError()
                 number = data.get("number")
-                if not isinstance(number, str) or not 0 < len(number) <= 80 or any(ord(c)<32 for c in number):
-                    raise ValueError()
+                number = remote_number(number)
                 # 号码归一化：北美 10/11 位补 +1；大陆号码原样存，App 显示时按这张卡补 +86
                 if data.get("region") == "NANP":
                     if re.fullmatch(r"[2-9][0-9]{2}[2-9][0-9]{6}", number): number = "+1" + number
@@ -5401,6 +5464,10 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                     self.reply(409, {"error": "通话事件内容冲突"}); return
                 if old and old["state"] in ("ended", "missed") and old["state"] != state:
                     self.reply(409, {"error": "终态不能再改变"}); return
+                if old and old["state"] == "answered" and state == "ringing":
+                    # 重发 / 乱序的响铃：已经接听了，不能退回响铃再叫一遍手机。
+                    self.reply(200, dict(ok=True)); return
+                stale_ring = direction == "incoming" and state == "ringing" and stale_ring_age(event) is not None
                 if old:
                     if old["state"] != state or (source_time and old["source_time"] != source_time):
                         db.execute("UPDATE calls SET state=?, source_time=? WHERE id=?",
@@ -5431,7 +5498,7 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 # （事件里 tg=0）才由 VPS 代发；用「事件 id + 状态」当 outbox 主键，同一状态重复上报会去重。
                 # 同上：投递到设备所属账号自己的 bot。
                 if direction == "incoming" and state in ("ringing", "ended", "missed") and not call_quiet \
-                        and self.user_id is not None and device_wants_relay(db, data, device):
+                        and not stale_ring and self.user_id is not None and device_wants_relay(db, data, device):
                     enqueue_telegram(voice_root, event + "#" + state,
                                      call_telegram_text(number, state, source_time,
                                                         own_number(data), device_info_line(data),
@@ -5441,6 +5508,12 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                         and not (old and old["state"] == "ringing"):
                     # 机主 + 共享了这台板子的账号都要被唤醒（来电同时振铃它们的 App）。
                     for ring_owner in [self.user_id] + share_users(db, device):
+                        if stale_ring:
+                            # 板子断网时来的电话，现在才补报：电话早断了，只发普通通知，不振铃。
+                            notify_push(db, path, ring_owner, "来电 · " + number,
+                                        "板子断网期间的来电" + ("，" + source_time if source_time else ""), event,
+                                        respect_app_setting=False, voice_root=voice_root)
+                            continue
                         voip_tokens = push_tokens_for(db, ring_owner, "voip")
                         if voip_tokens and apns.configured():
                             apns.enqueue_voip(voip_tokens, number, event,
@@ -5450,7 +5523,6 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                             notify_push(db, path, ring_owner, "来电 · " + number,
                                         "SimVoice SIM 收到来电，正在响铃", event,
                                         respect_app_setting=False, voice_root=voice_root)
-                pass
                 self.reply(200, dict(ok=True))
             elif self.path == "/v1/device/notify":
                 tag = data.get("tag")

@@ -1419,6 +1419,7 @@ namespace SimVoiceBridge
         readonly Label wifiState = new Label { AutoSize = true };
         Panel wifiPanel;
         bool wifiBusy;
+        DateTime wifiBusyUntil;   // 板子一直不回话时，到点放开按钮
         readonly ComboBox ports = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 320 };
         readonly CheckBox bridgeBox = new CheckBox { AutoSize = true };
         readonly Label bridgeHint = new Label { AutoSize = true, ForeColor = Color.SteelBlue, Visible = false };
@@ -1600,7 +1601,7 @@ namespace SimVoiceBridge
             {
                 var handler = WifiScanRequested;
                 if (handler == null) return;
-                wifiBusy = true; UpdateWifiControls();
+                wifiBusy = true; wifiBusyUntil = DateTime.UtcNow.AddSeconds(40); UpdateWifiControls();
                 wifiState.Text = t("正在扫描（约 10 秒）…", "Scanning (about 10 s)…");
                 handler();
             };
@@ -1613,7 +1614,7 @@ namespace SimVoiceBridge
                 if (!wifiOpen.Checked && (secretBytes < 8 || secretBytes > 63)) { wifiState.Text = t("密码要 8 到 63 位；没有密码请勾选开放网络", "Password must be 8–63 characters, or tick Open network"); return; }
                 var handler = WifiSubmitted;
                 if (handler == null) return;
-                wifiBusy = true; UpdateWifiControls();
+                wifiBusy = true; wifiBusyUntil = DateTime.UtcNow.AddSeconds(120); UpdateWifiControls();
                 wifiState.Text = t("已发给板子，正在试连（最长约 1 分钟）…", "Sent. The board is trying (up to about 1 minute)…");
                 handler(name, secret);
             };
@@ -1857,6 +1858,7 @@ namespace SimVoiceBridge
         {
             if (syncLog.TextLength > 60000) syncLog.Clear();
             syncLog.AppendText(line + Environment.NewLine);
+            UpdateAccount();   // 同步时发现登录失效：马上放开登录框
         }
 
         /// 桥接提示：上网顺序、连着 Wi‑Fi 时建议关桥接。warn = 用橙色（要用户注意）。
@@ -1914,6 +1916,11 @@ namespace SimVoiceBridge
         void UpdateWifiControls()
         {
             bool usable = boardWifi == true;
+            if (wifiBusy && DateTime.UtcNow > wifiBusyUntil)   // 连着板子时每 2 秒会走到这里一次
+            {
+                wifiBusy = false;
+                wifiState.Text = t("板子没有回应，请再试一次。", "The board didn't reply. Try again.");
+            }
             wifiScan.Enabled = usable && !wifiBusy;
             wifiConnect.Enabled = usable && !wifiBusy;
             wifiList.Enabled = usable;
@@ -2052,6 +2059,12 @@ namespace SimVoiceBridge
     /// 从服务器同步板子脚本和烧录包（.soc）：和原来的 PowerShell 同步终端（tools/winsync）同一个私密目录、同一份清单。
     /// 清单 manifest.txt 每行「sha256  相对路径」，第一行「# v 版本」。按 SHA256 比较，变了才下载；先下到 .part，校验通过才替换。
     /// 只写存放目录里清单列出的文件，不上传任何东西；同步完发一次心跳（主控 nginx 日志里能看到这台电脑在线）。
+    /// 服务器说登录失效。单独一个类型：写不进文件夹时系统抛的是 UnauthorizedAccessException，不能当成登录失效。
+    class LoginExpiredException : Exception
+    {
+        public LoginExpiredException(string message) : base(message) { }
+    }
+
     class ScriptSync
     {
         // 主控地址：登录时填的服务器地址；没登录（老的同步码方式）时读环境变量 SIMVOICE_SITE 或 exe 同目录的 site.txt。
@@ -2341,7 +2354,7 @@ namespace SimVoiceBridge
                 {
                     var response = error.Response as HttpWebResponse;
                     if (response != null && (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden))
-                        throw new UnauthorizedAccessException(ReadError(error));
+                        throw new LoginExpiredException(ReadError(error));
                     if (attempt < attempts) Thread.Sleep(2000);
                 }
                 catch (Exception) { if (attempt < attempts) Thread.Sleep(2000); }
@@ -2392,12 +2405,12 @@ namespace SimVoiceBridge
                     File.Delete(part);   // 内容不对（服务器上换了新版？）：整个重下
                     Say("校验不对，重下 " + name);
                 }
-                catch (UnauthorizedAccessException) { throw; }
+                catch (UnauthorizedAccessException) { throw; }   // 文件夹不让写：重试没用
                 catch (WebException error)
                 {
                     var response = error.Response as HttpWebResponse;
                     if (response != null && (response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden))
-                        throw new UnauthorizedAccessException(ReadError(error));
+                        throw new LoginExpiredException(ReadError(error));
                 }
                 catch (IOException) { }
                 catch (Exception) { }
@@ -2423,12 +2436,15 @@ namespace SimVoiceBridge
             if (Interlocked.CompareExchange(ref running, 1, 0) != 0) return;
             ThreadPool.QueueUserWorkItem(delegate
             {
+                string used = Settings.Token;
                 try { Run(folder, quiet); }
-                catch (UnauthorizedAccessException error)
+                catch (LoginExpiredException error)
                 {
+                    // 同步途中用户已经重新登录过：别把新的登录清掉
+                    if (used != null && Settings.Token == used) Settings.ClearAccount();
                     Say("登录已失效（" + error.Message + "），请重新登录");
-                    if (Settings.Token != null) Settings.ClearAccount();
                 }
+                catch (UnauthorizedAccessException) { Say("这个文件夹不让写：" + folder + "。点「更改…」换一个文件夹"); }
                 catch (Exception error) { Say("同步出错：" + error.GetType().Name); }
                 finally { Interlocked.Exchange(ref running, 0); }
             });

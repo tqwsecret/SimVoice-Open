@@ -21,6 +21,8 @@ REPO=https://github.com/tqwsecret/SimVoice-Open.git
 STAGE=vps/opt-simvoice
 UPDATE_LOG=/var/log/simvoice/update.log
 ENV_FILE=/etc/simvoice.env
+# git 形态：记下「已经重启生效」的提交。只看 HEAD 不够：通话中拉完代码不重启，下次 HEAD 没变就再也不会重启。
+APPLIED_FILE="$APP_DIR/tools/.applied_head"
 mkdir -p "$(dirname "$UPDATE_LOG")" 2>/dev/null || true
 
 log() {
@@ -80,11 +82,15 @@ if [ $GIT_MODE = 1 ]; then
       && mv -f "$APP_DIR/tools/.quick_update.sh.new" "$APP_DIR/tools/quick_update.sh" \
       && log "已刷新运行副本 vps/scripts/quick_update.sh"
   fi
-  if [ "$OLD_HEAD" = "$NEW_HEAD" ]; then
+  if [ "$OLD_HEAD" = "$NEW_HEAD" ] && [ "$(cat "$APPLIED_FILE" 2>/dev/null)" = "$NEW_HEAD" ]; then
     log "代码已是最新（${NEW_HEAD}）"
     exit 0
   fi
-  log "代码已更新: $OLD_HEAD → $NEW_HEAD"
+  if [ "$OLD_HEAD" = "$NEW_HEAD" ]; then
+    log "代码已是最新（${NEW_HEAD}），但还没重启生效"
+  else
+    log "代码已更新: $OLD_HEAD → $NEW_HEAD"
+  fi
   # git 形态不需要逐文件覆盖，pull 已经完成
 else
   # 扁平形态：staging 克隆 + 逐文件比对
@@ -233,8 +239,11 @@ fi
 
 if [ $restart_ok = 0 ]; then
   if [ $GIT_MODE = 0 ]; then
-    rollback_files
-    log "已回滚代码，请人工确认服务状态（旧进程已停止，需要手工 systemctl start）"
+    rollback_files || exit 4
+    # 旧进程已经停了：回滚后要把服务拉起来，否则会一直停到有人发现。
+    [ $IS_CONTROLLER = 1 ] && { systemctl restart simvoice || true; }
+    [ $IS_NODE = 1 ] && { systemctl restart simvoice-node-sync || true; }
+    log "已回滚代码并重新启动旧版本，请人工确认服务状态"
   else
     log "git 形态无法逐文件回滚，请用 git reset --hard 退回到 $OLD_HEAD 后重启"
   fi
@@ -244,6 +253,11 @@ fi
 # ---- 4.5 git 形态的节点：同步拨号计划 / 来电脚本 / 提示音 / 隧道账号（幂等，内容没变就什么都不动）----
 if [ $NODE_ONLY = 1 ] && [ $GIT_MODE = 1 ] && [ -f "$APP_DIR/vps/scripts/node_asterisk_setup.sh" ]; then
   bash "$APP_DIR/vps/scripts/node_asterisk_setup.sh" 2>&1 | tee -a "$UPDATE_LOG" || log "node_asterisk_setup.sh 出错（不影响本次更新）"
+fi
+
+if [ $GIT_MODE = 1 ]; then
+  install -d -m 755 "$APP_DIR/tools"
+  echo "$NEW_HEAD" > "$APPLIED_FILE"
 fi
 
 # ---- 5. Asterisk 配置热重载 ----

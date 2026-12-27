@@ -159,6 +159,35 @@ func removeOldVersion() []string {
 	return notes
 }
 
+// 先完整写到旁边再换上去：写到一半出错不会留下半个 exe。
+// 正在运行的 exe 不能覆盖但能改名（比如装好的那份还开着窗口），所以旧的先改名。
+func replaceExe(source, target string) error {
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	fresh, old := target+".new", target+".old"
+	if err := os.WriteFile(fresh, data, 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(old)
+	for i := 0; i < 10; i++ { // 进程刚退出时文件可能还占着
+		if i > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if err = os.Rename(target, old); err != nil && !os.IsNotExist(err) {
+			continue
+		}
+		if err = os.Rename(fresh, target); err == nil {
+			_ = os.Remove(old) // 还在运行就删不掉，下次升级再删
+			return nil
+		}
+		_ = os.Rename(old, target)
+	}
+	_ = os.Remove(fresh)
+	return err
+}
+
 // 安装 / 升级：exe 复制到 ProgramData（下载目录里的文件可以删），建计划任务、放行防火墙，没在运行就启动。
 func install() []string {
 	var notes []string
@@ -173,12 +202,17 @@ func install() []string {
 	if !strings.EqualFold(filepath.Clean(self), filepath.Clean(target)) && fileHash(self) != fileHash(target) {
 		upgraded = true
 		_ = stopTask() // 旧版在跑时文件被占用，先停
-		data, err := os.ReadFile(self)
-		if err == nil {
-			err = os.WriteFile(target, data, 0o755)
-		}
-		if err != nil {
-			return []string{"安装失败：" + err.Error()}
+		if err := replaceExe(self, target); err != nil {
+			notes = append(notes, "安装失败："+err.Error())
+			// 没换成也不能让转发一直停着：有旧版就接着跑旧版
+			if _, statErr := os.Stat(target); statErr == nil {
+				if err := startTask(); err != nil {
+					notes = append(notes, "启动旧版也失败："+err.Error())
+				} else {
+					notes = append(notes, "先继续用旧版转发")
+				}
+			}
+			return notes
 		}
 		notes = append(notes, "已安装到 "+target)
 	}
@@ -283,7 +317,10 @@ func runGUI() {
 	showAccount := func() {
 		a, err := loadAccount(dataDir())
 		logged := err == nil
-		if logged {
+		if loggingIn {
+			accountLabel.SetText("正在登录…")
+			accountLabel.SetTextColor(walk.RGB(0, 0, 0))
+		} else if logged {
 			accountLabel.SetText(fmt.Sprintf("● 已登录：%s（%s）  中转机名字：%s", a.Email, a.Server, a.Name))
 			accountLabel.SetTextColor(walk.RGB(0, 140, 60))
 		} else if os.IsNotExist(err) {
@@ -412,7 +449,6 @@ func runGUI() {
 						server, email, password := serverEdit.Text(), emailEdit.Text(), passEdit.Text()
 						name, ip := nameEdit.Text(), ipEdit.Text()
 						loggingIn = true
-						accountLabel.SetText("正在登录…")
 						showAccount()
 						go func() {
 							a, m, err := login(server, email, password, name, ip)

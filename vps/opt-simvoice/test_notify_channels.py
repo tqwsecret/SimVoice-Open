@@ -205,11 +205,36 @@ class QueueTests(Base):
         self.setup_channels()
         with self.connection() as db:
             nc.enqueue(db, "e1", "x", 1)
-        with mock.patch.object(nc, "post_json", side_effect=OSError("down")):
+        with mock.patch.object(nc, "post_json", return_value={"errcode": 93000}):
             for expected in ("queued", "queued", "failed"):
                 nc.run(self.connection, lambda owner: True)
                 self.assertEqual(self.rows()[0]["status"], expected)
         self.assertEqual(self.rows()[0]["message"], "")
+
+    def test_outage_keeps_message_until_recovered(self):
+        self.setup_channels()
+        with self.connection() as db:
+            nc.enqueue(db, "e1", "x", 1)
+        for _ in range(5):
+            with mock.patch.object(nc, "post_json", side_effect=OSError("down")) as post:
+                nc.run(self.connection, lambda owner: True)
+                nc.run(self.connection, lambda owner: True)      # 没到重试时间：不发
+            self.assertEqual(post.call_count, 1)
+            self.assertEqual((self.rows()[0]["status"], self.rows()[0]["message"]), ("queued", "x"))
+            with self.connection() as db:
+                db.execute("UPDATE notify_outbox SET retry_at=0")
+        with mock.patch.object(nc, "post_json", return_value={"errcode": 0}):
+            nc.run(self.connection, lambda owner: True)
+        self.assertEqual(self.rows()[0]["status"], "sent")
+
+    def test_outage_gives_up_after_six_hours(self):
+        self.setup_channels()
+        with self.connection() as db:
+            nc.enqueue(db, "e1", "x", 1)
+            db.execute("UPDATE notify_outbox SET created_at=created_at-?", (nc.RETRY_SECONDS + 1,))
+        with mock.patch.object(nc, "post_json", side_effect=OSError("down")):
+            nc.run(self.connection, lambda owner: True)
+        self.assertEqual((self.rows()[0]["status"], self.rows()[0]["message"]), ("failed", ""))
 
     def test_interrupted_send_not_repeated(self):
         self.setup_channels()

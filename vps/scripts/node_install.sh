@@ -392,7 +392,7 @@ cat <<EOF
 $PUB_KEY
 ------------------------------------
 
-（想免掉这一步：在主控上跑 sudo bash vps/scripts/enroll_node.sh <主控域名> $NODE_NAME
+（想免掉这一步：在主控上跑 sudo bash vps/scripts/enroll_node.sh $NODE_NAME
   会直接给出带一次性 token 的一条命令，对方重跑即可自动注册。）
 
 ======================================================================

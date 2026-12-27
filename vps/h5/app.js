@@ -7,7 +7,7 @@
 (() => {
   "use strict";
 
-  const WEB_VERSION = "20261216b";
+  const WEB_VERSION = "20261226a";
   const POLL_MS = 10000;   // 新短信和通话最多延迟约 10 秒；后台标签页可能被浏览器放慢
 
   const $ = (id) => document.getElementById(id);
@@ -206,8 +206,17 @@
   const smsDevices = () => S.devices.filter((device) => hasCap(device, "sms"));
   const currentDevice = () => S.devices.find((d) => d.id === S.activeDevice)
     || S.devices.find((d) => d.is_default) || S.devices[0] || null;
-  const dialDevice = () => voiceDevices().find((d) => d.id === S.activeDevice) || voiceDevices()[0] || null;
-  const smsDevice = () => smsDevices().find((d) => d.id === S.activeDevice) || smsDevices()[0] || null;
+  // 选了哪张就用哪张（离线也不换）；看「全部 SIM」时才挑在线的。和 App 相同。
+  const pickDevice = (list) => list.find((d) => d.id === S.activeDevice) || list.find(isConnected)
+    || list.find((d) => d.online) || list[0] || null;
+  const dialDevice = () => pickDevice(voiceDevices());
+  const smsDevice = () => pickDevice(smsDevices());
+  // 看「全部 SIM」时，回复和回拨用原来那张卡，否则对方会看到另一个号码。
+  const originalDevice = (list, id) => (S.activeDevice === null && list.find((d) => d.id === id)) || null;
+  function replyDevice(number) {
+    const last = S.messages.find((m) => m.number === number);
+    return (last && originalDevice(smsDevices(), last.device_id || 1)) || smsDevice();
+  }
   const inFilter = (deviceId) => S.activeDevice === null || deviceId == null || deviceId === S.activeDevice;
 
   function toast(message, timeout = 3200) {
@@ -310,7 +319,8 @@
   // ------------------------------------------------------------ 接口
 
   async function api(path, options = {}) {
-    const headers = Object.assign({ Authorization: "Bearer " + S.token }, options.headers || {});
+    const token = S.token;
+    const headers = Object.assign({ Authorization: "Bearer " + token }, options.headers || {});
     if (options.body) headers["Content-Type"] = "application/json";
     let response;
     try {
@@ -322,11 +332,17 @@
     S.linkDown = false;
     let data = null;
     try { data = await response.json(); } catch (_) { data = null; }
+    // 期间退出或换了账户：旧账户的回包一律丢弃，也不能把新会话踢下线。
+    if (S.token !== token) throw new Error("账户已切换");
     if (response.status === 401 && path !== "/v1/auth/login" && path !== "/v1/auth/register") {
       logout();
       throw new Error("登录已过期，请重新登录");
     }
-    if (!response.ok) throw new Error((data && data.error) || `请求失败（${response.status}）`);
+    if (!response.ok) {
+      const failure = new Error((data && data.error) || `请求失败（${response.status}）`);
+      failure.status = response.status;
+      throw failure;
+    }
     return data;
   }
   const post = (path, body = {}) => api(path, { method: "POST", body: JSON.stringify(body) });
@@ -459,19 +475,26 @@
     if (!visibleTabs().includes(S.tab)) S.tab = visibleTabs()[0];
     renderAll();
 
-    try {
-      const account = await api("/v1/voice/account");
-      S.web = account.web || null;
-      if (!S.web) S.voiceError = "网页通话分机已用完，请联系管理员";
-    } catch (error) {
-      S.voiceError = error.message || "网页通话未开通";
-    }
+    const token = S.token;
+    await loadVoiceAccount();
+    if (S.token !== token) return;
     connectSIP();
 
     clearInterval(S.refreshTimer);
     S.refreshTimer = setInterval(refreshSlow, 30000);
     clearInterval(S.pollTimer);
     S.pollTimer = setInterval(pollFast, POLL_MS);
+  }
+
+  async function loadVoiceAccount() {
+    const token = S.token;
+    try {
+      const account = await api("/v1/voice/account");
+      S.web = account.web || null;
+      S.voiceError = S.web ? "" : "网页通话分机已用完，请联系管理员";
+    } catch (error) {
+      if (S.token === token) S.voiceError = error.message || "网页通话未开通";
+    }
   }
 
   async function pollFast() {
@@ -502,6 +525,10 @@
       if (S.openVoice) renderVoiceDetail();
       const top = sheets[sheets.length - 1];
       if (top && top.autoRefresh && !top.node.contains(document.activeElement)) top.render();
+      if (!S.web && S.callPhase === "idle") {   // 打开页面时没拿到语音账号：网络恢复后自动补上
+        await loadVoiceAccount();
+        if (S.web && !Object.keys(S.uas).length) connectSIP();
+      }
     } catch (_) {
       // 同上。
     }
@@ -537,6 +564,8 @@
     const name = nameOf(call.number, call.device_id);
     if (call.state === "ringing" && S.callPhase === "idle") {
       if (muted) return;   // 静音 / 关机时段：不弹、不推送
+      const startedAt = Number((/:call:(\d{10})$/.exec(call.id) || [])[1]) || 0;
+      if (startedAt && Date.now() / 1000 - startedAt > 90) return;   // 板子断网后补报的旧来电，早就不响了
       toast(`来电 · ${name}`, 8000);
       if (!pageIsWatched()) showNotification("来电", name, "call-" + call.id);
     } else if (call.state === "missed") {
@@ -591,7 +620,11 @@
       showNotification(list.length > 1 ? `收到 ${list.length} 条新短信` : name,
         list.length > 1 ? `${name}：${preview}` : preview,
         "sms-" + messageKey(latest),
-        () => { selectTab("messages"); openConversation(latest.number); });
+        () => {
+          if (!inFilter(latest.device_id)) setActiveDevice(null);
+          selectTab("messages");
+          openConversation(latest.number);
+        });
     }
   }
 
@@ -815,8 +848,13 @@
     $("reply-send").onclick = async () => {
       const current = draftFor(number);
       if (!current.body.trim()) return;
-      const sent = await sendSms(number, current.body, current.id);
-      if (sent) {
+      const body = current.body;
+      const id = current.id;
+      // 同一条重试必须还走第一次那张卡，否则两张卡都可能发出去。
+      if (current.sentId !== id) { current.sentId = id; current.device = replyDevice(number); }
+      const sent = await sendSms(number, body, id, current.device);
+      if (sent === false && current.id === id) current.id = newId();   // 没收：下次算新的一条，可以换卡
+      if (sent && draftFor(number) === current && current.id === id) {   // 等待时又打了新内容就别清掉
         current.body = "";
         current.id = newId();
         input.value = "";
@@ -862,8 +900,7 @@
   }
 
   // 请求 id 保持不变，网络失败重试时服务器不会重复发。
-  async function sendSms(number, body, id) {
-    const device = smsDevice();
+  async function sendSms(number, body, id, device = smsDevice()) {
     try {
       const message = await post("/v1/messages", { id, number, body, device_id: device ? device.id : 1 });
       S.messages = S.messages.filter((m) => m.id !== message.id);
@@ -875,8 +912,15 @@
       return message;
     } catch (error) {
       if (!S.token) return null;
-      await alertBox({ title: "提交未确认", message: `${error.message}\n请保持内容不变重试，避免重复短信。` });
-      return null;
+      if (error.status === 409) {
+        await alertBox({ title: "这条可能已经发出", message: "服务器已经收到过上一次提交。请先在短信列表里核对，不要重发。" });
+        return null;
+      }
+      const rejected = error.status >= 400 && error.status < 500;   // 服务器明确没收
+      await alertBox(rejected
+        ? { title: "短信没有发出", message: error.message }
+        : { title: "提交未确认", message: `${error.message}\n请保持内容不变重试，避免重复短信。` });
+      return rejected ? false : null;
     }
   }
 
@@ -935,7 +979,7 @@
         };
         numberField.value = state.number;
         bodyField.value = state.body;
-        numberField.oninput = () => { state.number = numberField.value; paint(); };
+        numberField.oninput = () => { state.number = numberField.value; state.id = newId(); paint(); };
         bodyField.oninput = () => {
           if (bodyField.value !== state.body) state.id = newId();
           state.body = bodyField.value;
@@ -954,6 +998,7 @@
             openConversation(row.dataset.number);
           } else {
             state.number = row.dataset.number;
+            state.id = newId();
             numberField.value = state.number;
             paint();
             bodyField.focus();
@@ -1011,6 +1056,7 @@
       title: "通话详情",
       render(body, sheet) {
         const ready = sipReady();
+        const reachable = /\d/.test(call.number);   // 隐藏号码没法回拨或发短信
         body.innerHTML = `<div class="section"><div class="group"><div class="account-line" style="gap:12px">
             <span class="avatar big">${esc(initial(display))}</span>
             <div><div style="font-weight:600">${esc(display)}</div><div style="color:var(--secondary);font-size:13px">${esc(number)}</div></div>
@@ -1020,12 +1066,12 @@
             <div class="cell"><span>时间</span><span class="value">${esc(fullStamp(new Date(call.created_at)))}</span></div>
           </div></div>
           <div class="section"><div class="group">
-            <button class="cell btn" type="button" id="detail-call" ${ready ? "" : "disabled"}>通过 SIM 回拨</button>
-            <button class="cell btn" type="button" id="detail-sms">发送短信</button>
+            <button class="cell btn" type="button" id="detail-call" ${ready && reachable ? "" : "disabled"}>通过 SIM 回拨</button>
+            <button class="cell btn" type="button" id="detail-sms" ${reachable ? "" : "disabled"}>发送短信</button>
             <button class="cell btn red" type="button" id="detail-delete">删除这条通话记录</button>
           </div></div>
           ${ready ? "" : '<div class="section"><div class="group"><div class="note-cell">通话还没连接，请稍后再试，或到设置里重连。</div></div></div>'}`;
-        body.querySelector("#detail-call").onclick = () => { sheet.close(); startCall(stripDevicePrefix(number)); };
+        body.querySelector("#detail-call").onclick = () => { sheet.close(); startCall(stripDevicePrefix(call.number), callBackDevice(call)); };
         body.querySelector("#detail-sms").onclick = () => { sheet.close(); openCompose(number); };
         body.querySelector("#detail-delete").onclick = async () => {
           if (!await confirmBox("删除这条通话记录？", "删除后无法恢复。", "删除", true)) return;
@@ -1072,6 +1118,7 @@
     const cancel = () => { clearTimeout(longPress); };
     $("keypad").addEventListener("pointerup", cancel);
     $("keypad").addEventListener("pointerleave", cancel);
+    $("keypad").addEventListener("pointercancel", cancel);
     $("keypad").addEventListener("click", (event) => {
       const button = event.target.closest("[data-key]");
       if (!button) return;
@@ -1086,11 +1133,11 @@
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (/^[0-9*#+]$/.test(event.key)) setDial(S.dial + event.key);
       else if (event.key === "Backspace") setDial(S.dial.slice(0, -1));
-      else if (event.key === "Enter" && S.dial) startCall(S.dial);
+      else if (event.key === "Enter" && S.dial) { event.preventDefault(); startCall(S.dial); }
     });
   }
 
-  function normalizeNumber(raw) {
+  function normalizeNumber(raw, device = dialDevice()) {
     const trimmed = String(raw || "").trim();
     if (!trimmed) return "";
     const e164 = (value) => (/^\+[1-9][0-9]{6,14}$/.test(value) ? value : "");
@@ -1100,7 +1147,6 @@
     const digits = scanned.replace(/[^0-9]/g, "");
     if (!digits) return "";
     if (hasPlus) return e164("+" + digits);
-    const device = dialDevice();
     const country = COUNTRIES[device ? String(device.mcc || "") : ""];
     if (!country) return "";
     const home = country[1];
@@ -1180,9 +1226,13 @@
           if (button.dataset.do === "call") { sheet.close(); startCall(number); }
           if (button.dataset.do === "sms") { sheet.close(); openCompose(number); }
           if (button.dataset.do === "delete") {
-            await post("/v1/contacts", { number: numberValue, name: "" }).catch(() => {});
-            await reloadContacts();
-            sheet.close();
+            try {
+              await post("/v1/contacts", { number: numberValue, name: "" });
+              await reloadContacts();
+              sheet.close();
+            } catch (error) {
+              alertBox({ title: "删除失败", message: error.message });
+            }
           }
         };
         paint();
@@ -1309,7 +1359,9 @@
         return;
       }
       try {
-        voiceAudio.src = await voiceBlob(row);
+        const url = await voiceBlob(row);
+        if (S.openVoice !== row.id || S.callPhase !== "idle") return;   // 等下载时切走了或来电了
+        voiceAudio.src = url;
         S.playingId = row.id;
         await voiceAudio.play();
         renderVoiceDetail();
@@ -1393,13 +1445,22 @@
   let deviceSettingsLoadGen = 0;
   let quietLoadGen = 0;
   // 上网方式（/network，和 App「上网方式」页同一套接口）。
-  const netForm = { id: 0, loaded: false, info: null, error: "" };
+  const netForm = { id: 0, loaded: false, info: null, error: "", failedAt: 0 };
+  // 每次重画页面都会触发读取：同一张卡正在读、或 15 秒内刚失败过，就不再发请求。
+  const shouldWait = (form, device) => form.id === device.id
+    && (form.loading || Date.now() - (form.failedAt || 0) < 15000);
   async function loadNetwork(device, sheet, force) {
-    if (!device || (!force && netForm.id === device.id && netForm.loaded)) return;
-    netForm.id = device.id; netForm.loaded = false; netForm.error = "";
-    try { netForm.info = await api(`/v1/devices/${device.id}/network`); netForm.loaded = true; }
-    catch (error) { netForm.info = null; netForm.error = error.message || "读不到"; }
-    if (netForm.id === device.id && sheet && sheets.includes(sheet)) sheet.render();
+    if (!device || (!force && ((netForm.id === device.id && netForm.loaded) || shouldWait(netForm, device)))) return;
+    netForm.id = device.id; netForm.loading = true; netForm.loaded = false; netForm.error = ""; netForm.failedAt = 0;
+    let info = null;
+    let failure = "";
+    try { info = await api(`/v1/devices/${device.id}/network`); }
+    catch (error) { failure = error.message || "读不到"; }
+    if (netForm.id !== device.id) return;   // 期间切了别的卡：回包作废
+    netForm.loading = false;
+    netForm.info = info; netForm.error = failure; netForm.loaded = !failure;
+    netForm.failedAt = failure ? Date.now() : 0;
+    if (sheet && sheets.includes(sheet)) sheet.render();
   }
   const NET_MODES = [["auto", "自动（Wi‑Fi → 桥接 → 4G）"], ["wifi", "Wi‑Fi 优先"], ["usb", "电脑桥接优先"], ["cellular", "4G 优先"]];
   const CELL_MODES = [["allow", "允许"], ["off", "关闭（只用 Wi‑Fi / 桥接）"]];
@@ -1431,14 +1492,17 @@
     status: null, error: "" };
 
   async function loadQuiet(device, sheet, force) {
-    if (!device || (!force && quietForm.id === device.id && quietForm.loaded)) return;
+    if (!device || (!force && ((quietForm.id === device.id && quietForm.loaded) || shouldWait(quietForm, device)))) return;
     const generation = ++quietLoadGen;
     quietForm.id = device.id;
+    quietForm.loading = true;
     quietForm.loaded = false;
     quietForm.error = "";
+    quietForm.failedAt = 0;
     try {
       const payload = await api(`/v1/devices/${device.id}/quiet`);
       if (generation !== quietLoadGen) return;   // 期间切了别的卡：回包作废
+      quietForm.loading = false;
       const cfg = payload.config || {};
       quietForm.mode = cfg.quiet_mode || "off";
       quietForm.start = cfg.quiet_start || "23:00";
@@ -1452,6 +1516,9 @@
       if (payload.config_error) quietForm.error = "设置暂时读不到，请稍后再试。";
       quietForm.loaded = true;
     } catch (error) {
+      if (generation !== quietLoadGen) return;
+      quietForm.loading = false;
+      quietForm.failedAt = Date.now();
       quietForm.error = error.message || "设置读不到";
       quietForm.status = null;
     }
@@ -1459,13 +1526,16 @@
   }
 
   async function loadDeviceSettings(device, sheet) {
-    if (!device || (deviceForm.id === device.id && deviceForm.loaded)) return;
+    if (!device || (deviceForm.id === device.id && deviceForm.loaded) || shouldWait(deviceForm, device)) return;
     const generation = ++deviceSettingsLoadGen;
     deviceForm.id = device.id;
+    deviceForm.loading = true;
     deviceForm.loaded = false;
+    deviceForm.failedAt = 0;
     try {
       const payload = await api(`/v1/devices/${device.id}/settings`);
       if (generation !== deviceSettingsLoadGen) return;   // 期间切了别的卡：回包作废
+      deviceForm.loading = false;
       const pick = (key) => (payload.overrides && payload.overrides[key] != null ? payload.overrides[key] : payload.effective[key]);
       deviceForm.answer_mode = pick("answer_mode") || "off";
       deviceForm.answer_delay = Math.min(Math.max(Number(pick("answer_delay")) || 20, 5), 20);
@@ -1474,11 +1544,16 @@
       deviceForm.loaded = true;
       if (sheet && sheets.includes(sheet)) sheet.render();
     } catch (_) {
-      // 设置读不到时保留默认显示。
+      if (generation !== deviceSettingsLoadGen) return;
+      deviceForm.loading = false;
+      deviceForm.failedAt = Date.now();
+      // 设置读不到时保留默认显示，保存按钮保持禁用，免得把默认值写回去。
     }
   }
 
   function openSettings() {
+    // 每次打开都重新读：手机上可能刚改过，拿旧值保存会冲掉新设置。
+    for (const form of [deviceForm, quietForm, netForm]) { form.loaded = false; form.loading = false; form.failedAt = 0; }
     const sheet = openSheet({
       title: "设置",
       render(body, current) {
@@ -1579,12 +1654,12 @@
           <div class="cell"><span>响铃 ${deviceForm.answer_delay} 秒</span><span class="stepper"><button type="button" id="st-delay-minus" aria-label="减少">−</button><button type="button" id="st-delay-plus" aria-label="增加">+</button></span></div>
           ${select("st-recording", "录音范围", [["off", "关闭"], ["automatic", "自动接听的电话"], ["all", "全部 SIM 通话"]], deviceForm.recording)}
           ${select("st-language", "识别语言", [["auto", "自动识别"], ["zh", "中文"], ["en", "English"]], deviceForm.transcribe_language)}
-          <button class="cell btn" type="button" id="st-device-save">保存这台 SIM 的设置</button>
+          <button class="cell btn" type="button" id="st-device-save" ${deviceForm.loaded && deviceForm.id === device.id ? "" : "disabled"}>保存这台 SIM 的设置</button>
           <div class="note-cell">定时静音 / 关机</div>
           ${select("st-quiet-mode", "模式", [["off", "关闭"], ["mute", "静音"], ["poweroff", "关机"]], quietForm.mode)}
           <label class="cell"><span>开始</span><input id="st-quiet-start" type="time" value="${esc(quietForm.start)}" style="width:auto"></label>
           <label class="cell"><span>结束</span><input id="st-quiet-end" type="time" value="${esc(quietForm.end)}" style="width:auto"></label>
-          <div class="cell"><span>星期</span><span style="display:flex;gap:6px;flex-wrap:wrap">${["日", "一", "二", "三", "四", "五", "六"].map((label, day) =>
+          <div class="cell"><span>星期</span><span style="display:flex;gap:6px;flex-wrap:wrap">${["一", "二", "三", "四", "五", "六", "日"].map((label, day) =>
             `<label style="display:inline-flex;align-items:center;gap:2px"><input class="st-quiet-day" type="checkbox" value="${day}" ${quietForm.days.includes(day) ? "checked" : ""}>${label}</label>`).join("")}</span></div>
           <label class="cell"><span>时区</span><input id="st-quiet-tz" list="st-quiet-tz-list" value="${esc(quietForm.tz)}" autocapitalize="none"></label>
           <datalist id="st-quiet-tz-list">${(typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone")
@@ -1647,6 +1722,8 @@
     });
     bind("#st-reconnect", async () => {
       await refreshSlow();
+      await loadVoiceAccount();
+      if (!S.token) return;
       stopSIP();
       connectSIP();
       toast("正在重新连接语音节点");
@@ -1728,7 +1805,7 @@
     keep("#st-recording", "recording");
     keep("#st-language", "transcribe_language");
     const qkeep = (id, key) => {
-      const node = $(id);
+      const node = $$(id);
       if (node) node.onchange = () => {
         quietForm[key] = node.value;
         if (key === "mode") sheet.render();
@@ -1739,7 +1816,7 @@
     qkeep("#st-quiet-end", "end");
     qkeep("#st-quiet-tz", "tz");
     const qtoggle = (id, key) => {
-      const node = $(id);
+      const node = $$(id);
       if (node) node.onchange = () => { quietForm[key] = node.checked; };
     };
     qtoggle("#st-quiet-follow", "tzFollow");
@@ -1964,10 +2041,10 @@
         try {
           await post("/v1/auth/password", { old_password: oldValue, new_password: newValue });
           sheet.close();
-          // 服务器会作废旧 SIP 凭据，这里重新领取并注册。
+          // 服务器会作废旧 SIP 凭据，这里重新领取并注册；没领到就清空，稍后自动再领。
           stopSIP();
-          const account = await api("/v1/voice/account");
-          S.web = account.web || null;
+          S.web = null;
+          await loadVoiceAccount();
           connectSIP();
           alertBox({ title: "已修改", message: "密码已修改，其他设备需要重新登录。" });
         } catch (error) {
@@ -2327,9 +2404,10 @@
     });
     session.on("addstream", (event) => attachAudio(event.stream));
     session.on("progress", () => {
-      if (S.callPhase === "outgoing") $("call-state").textContent = "响铃中…";
+      if (S.session === session && S.callPhase === "outgoing") $("call-state").textContent = "响铃中…";
     });
     session.on("confirmed", () => {
+      if (S.session !== session) return;
       S.callPhase = "active";
       S.startedAt = Date.now();
       clearTimeout(S.watchdog);
@@ -2357,12 +2435,12 @@
     button.querySelector("small").textContent = S.muted ? "取消静音" : "静音";
   }
 
-  function showCallOverlay(phase, number) {
+  function showCallOverlay(phase, number, device = dialDevice()) {
     stopVoice();
     S.callPhase = phase;
     S.remoteNumber = number || "";
     const name = contactName(number);
-    const shown = displayNumber(number, (dialDevice() || {}).id);
+    const shown = displayNumber(number, (device || {}).id);
     $("call-name").textContent = name || shown || "未知号码";
     $("call-number").textContent = name ? shown : "";
     $("call-number").hidden = !name;
@@ -2447,7 +2525,8 @@
     }
   }
 
-  async function startCall(rawNumber, useDevice = true) {
+  const callBackDevice = (call) => originalDevice(voiceDevices(), call.device_id) || dialDevice();
+  async function startCall(rawNumber, device = dialDevice()) {
     if (!S.web) { toast(S.voiceError || "通话未连接"); return; }
     unlockAudio();            // 先解锁，避免等 TURN 刷新后 Safari 不认这次点击
     await ensureFreshTurn();
@@ -2463,14 +2542,13 @@
         return;
       }
     }
-    const number = useDevice ? normalizeNumber(rawNumber) : String(rawNumber || "").trim();
+    const number = normalizeNumber(rawNumber, device);
     if (!number) {
       toast("请输入完整号码（带国家码），或先在设置里确认 SIM 归属");
       return;
     }
-    const device = dialDevice();
     const host = (device && device.sip_host) || S.web.host || Object.keys(S.uas)[0];
-    const entry = S.uas[host] || (useDevice ? null : Object.values(S.uas).find((item) => item.registered));
+    const entry = S.uas[host];
     if (!entry || !entry.registered) {
       toast(`语音节点 ${host || "未配置"} 未连接，请稍后再试`);
       return;
@@ -2479,7 +2557,7 @@
     const options = {
       mediaConstraints: { audio: true, video: false },
       pcConfig: iceConfig(),
-      extraHeaders: useDevice && device ? ["X-SimVoice-Device: " + device.id] : [],
+      extraHeaders: device ? ["X-SimVoice-Device: " + device.id] : [],
     };
     try {
       unlockAudio();
@@ -2487,7 +2565,7 @@
       S.session = session;
       S.callStartedAt = Date.now();
       hookSession(session);
-      showCallOverlay("outgoing", number);
+      showCallOverlay("outgoing", number, device);
       $("call-state").textContent = "正在呼叫…";
       armCallWatchdog();
     } catch (error) {
@@ -2564,8 +2642,8 @@
       const call = S.calls.find((item) => item.id === row.dataset.id);
       if (!call) return;
       // 和 App 一样：点行回拨；没连接时打开详情。
-      if (button.dataset.action === "info" || !sipReady()) openCallDetail(call);
-      else startCall(displayNumber(call.number, call.device_id));
+      if (button.dataset.action === "info" || !sipReady() || !/\d/.test(call.number)) openCallDetail(call);
+      else startCall(stripDevicePrefix(call.number), callBackDevice(call));
     });
     $("contacts-list").addEventListener("click", (event) => {
       const row = event.target.closest("[data-number]");
@@ -2605,6 +2683,14 @@
   window.addEventListener("pagehide", () => {
     if (S.session) { try { S.session.terminate(); } catch (_) {} }
     for (const entry of Object.values(S.uas)) { try { entry.ua.stop(); } catch (_) {} }
+  });
+
+  // 浏览器后退回来时页面是原样恢复的，上面已经注销了：重新连接，否则一直收不到来电。
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted || !S.token) return;
+    stopSIP();
+    connectSIP();
+    pollFast();
   });
 
   bindEvents();

@@ -192,7 +192,7 @@ SDK="/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Deve
 F="$(ls -d $HOME/Library/Developer/Xcode/DerivedData/SimVoice-*/Build/Products/Debug-iphoneos 2>/dev/null | head -1)"
 dup_keys="$(python3 "$ROOT/vps/scripts/check_i18n_dup.py" "$ROOT/app/ios/SimVoice/SimVoiceApp.swift")"
 if [ -z "$dup_keys" ]; then ok "翻译表没有重复键"; else no "翻译表重复键（App 启动会崩）：$dup_keys"; fi
-missing_keys="$(cd "$ROOT/app/ios/SimVoice" && python3 "$ROOT/vps/scripts/check_i18n_missing.py" SimVoiceApp.swift VoiceEngine.swift AdaptiveUI.swift CallMedia.swift SipClient.swift | head -5 | tr '\n' '；')"
+missing_keys="$(cd "$ROOT/app/ios/SimVoice" && python3 "$ROOT/vps/scripts/check_i18n_missing.py" SimVoiceApp.swift VoiceEngine.swift AdaptiveUI.swift MessageInput.swift CallMedia.swift SipClient.swift | head -5 | tr '\n' '；')"
 if [ -z "$missing_keys" ]; then ok "界面文字都有英文翻译"; else no "缺英文翻译：$missing_keys"; fi
 if logic="$(bash "$ROOT/vps/scripts/check_app_logic.sh" 2>&1)"; then ok "App 时间解析与号码匹配测试通过"; else no "App 逻辑测试不通过：$logic"; fi
 if [ "$FAST" -eq 1 ]; then

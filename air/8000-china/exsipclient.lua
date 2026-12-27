@@ -893,6 +893,7 @@ local function sip_task(opts)
         net_send(cancel)
         local failed_dialog = state.dialog
         state.dialog = nil
+        state.canceled_dialog = failed_dialog
         emit_call("failed", {
             code = 408,
             reason = "timeout",
@@ -1166,6 +1167,8 @@ local function sip_task(opts)
     -- - 已接通：BYE
     local function hangup_call()
         if not state.netc then
+            -- 信令正在重连（通话保留着）：记下来，连上后马上挂，否则对方一直停在没声音的通话里。
+            state.hangup_pending = state.dialog or state.incoming_invite
             return
         end
         if state.dtmf_tx or state.dtmf_sequence then
@@ -1202,6 +1205,7 @@ local function sip_task(opts)
                 stop_media("cancel_timeout")
                 fail_dtmf("cancel_timeout")
                 state.dialog = nil
+                state.canceled_dialog = dialog
                 state.incoming_invite = nil
                 emit_call("ended", { reason = "cancel_timeout", dialog = dialog })
             end, 8000)
@@ -1211,6 +1215,18 @@ local function sip_task(opts)
         if dialog.direction == "in" and not dialog.established and dialog.final_response_sent then
             dialog.pending_bye_after_ack = true
             log.info("sip", "incoming final response sent, delay BYE until ACK")
+            -- ACK 可能一直不来（断网、包丢光）：5 秒后照样发 BYE 并在本地清掉，
+            -- 否则这通电话永远留着，之后所有来电去电都被判忙，直到重启。
+            -- ACK 来了、BYE 也发了，但 BYE 的回复丢了：同样在这里清掉（重发一次 BYE 无害）。
+            sys.timerStart(function()
+                if state.dialog ~= dialog then return end
+                log.warn("sip", "no ACK or no BYE response, send BYE and clear dialog locally")
+                if state.netc then net_send(build_bye(state, dialog)) end
+                stop_media("ack_timeout")
+                state.dialog = nil
+                state.incoming_invite = nil
+                emit_call("ended", { reason = "ack_timeout", dialog = dialog })
+            end, 5000)
             return
         end
 
@@ -1513,6 +1529,11 @@ local function sip_task(opts)
             arm_register_watchdog()
             net_send_on(netc, req)
             state.online = false
+            if state.hangup_pending then
+                local pending = state.hangup_pending
+                state.hangup_pending = nil
+                if pending == state.dialog or pending == state.incoming_invite then hangup_call() end
+            end
             emit_lifecycle("online", {
                 server = state.sip_server_addr,
                 port = state.sip_server_port,
@@ -1693,15 +1714,17 @@ local function sip_task(opts)
                     end
                     state.dialog.established = true
                     state.incoming_invite = nil
+                    if state.dialog.pending_bye_after_ack then
+                        -- 等 ACK 时已经挂断：只发 BYE，不再启动语音、不报「已接通」。
+                        state.dialog.pending_bye_after_ack = nil
+                        net_send_on(netc, build_bye(state, state.dialog))
+                        return
+                    end
                     maybe_start_media(state.dialog, "incoming_ack")
                     log.info("sip", "call established (incoming)")
                     emit_call("established", {
                         dialog = state.dialog
                     })
-                    if state.dialog.pending_bye_after_ack then
-                        state.dialog.pending_bye_after_ack = nil
-                        net_send_on(netc, build_bye(state, state.dialog))
-                    end
                 end
             end
 
@@ -1896,8 +1919,10 @@ local function sip_task(opts)
                         send = function(digest)
                             net_send_on(netc, build_invite(state, state.dialog, digest))
                         end,
-                        on_failed = function()
+                        on_failed = function(failed_dialog)
+                            stop_call_timeout()
                             state.dialog = nil
+                            emit_call("failed", {code = code, reason = reason, dialog = failed_dialog})
                         end,
                         emit = function(retry_code)
                             emit_call("auth_retry", {
@@ -1981,6 +2006,23 @@ local function sip_task(opts)
                 if code and code >= 300 then
                     handle_invite_failure()
                 end
+            end
+
+            -- 本地已经取消并清掉的外呼，对方的最终回复晚到：200（取消和接听撞上）要 ACK 再 BYE，
+            -- 否则 App 显示接通却没声音；其它失败码回 ACK，免得服务器一直重发。不碰当前通话。
+            local function handle_canceled_invite_response(code, headers)
+                if code < 200 then return end
+                local old = state.canceled_dialog
+                old.to = headers["to"] or old.to
+                if code >= 300 then
+                    net_send_on(netc, build_ack_non2xx(state, old))
+                    return
+                end
+                old.remote_uri = contact_uri(headers["contact"]) or old.remote_uri
+                old.route_set = parse_route_set(headers["record-route"])
+                log.warn("sip", "late 200 after cancel; ACK and BYE")
+                net_send_on(netc, build_ack(state, old))
+                net_send_on(netc, build_bye(state, old))
             end
 
             local function handle_dialog_teardown_response(code, method)
@@ -2131,6 +2173,8 @@ local function sip_task(opts)
                     handle_register_response(code, headers)
                 elseif state.dialog and state.dialog.direction == "out" and call_id == state.dialog.call_id and cseq_m == "INVITE" then
                     handle_invite_response(code, reason, headers, body, rip)
+                elseif code and state.canceled_dialog and call_id == state.canceled_dialog.call_id and cseq_m == "INVITE" then
+                    handle_canceled_invite_response(code, headers)
                 elseif state.dialog and call_id == state.dialog.call_id and (cseq_m == "BYE" or cseq_m == "CANCEL") then
                     handle_dialog_teardown_response(code, cseq_m)
                 elseif state.msg_tx and call_id == state.msg_tx.call_id and cseq_m == "MESSAGE" then

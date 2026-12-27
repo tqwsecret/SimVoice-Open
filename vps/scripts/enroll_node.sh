@@ -2,8 +2,8 @@
 # 在主控上运行：给一台新节点生成「一条命令」，对方粘贴后自动完成注册（含公钥）。
 #
 # 用法：
-#   sudo bash vps/scripts/enroll_node.sh us3 [节点名]
-#   sudo bash vps/scripts/enroll_node.sh us3 us3            # 主控域名可省略（自动读 site_config.json）
+#   sudo bash vps/scripts/enroll_node.sh us3                        # 主控域名自动读 site_config.json
+#   sudo bash vps/scripts/enroll_node.sh voip.example.test us3      # 也可以手写主控域名
 #
 # 输出形如：
 #   curl -fsSL https://<仓库>/vps/scripts/node_install.sh | sudo bash -s -- \
@@ -15,20 +15,24 @@
 # token：48 位十六进制，1 小时过期，注册一次即失效。
 set -euo pipefail
 
-[ "$(id -u)" = "0" ] || { echo "请用 root 运行：sudo bash $0 <主控域名> [节点名]"; exit 2; }
-[ $# -ge 1 ] || { echo "用法：sudo bash $0 <主控域名> [节点名]  例：sudo bash $0 us3"; exit 2; }
-DOMAIN="$1"
+[ "$(id -u)" = "0" ] || { echo "请用 root 运行：sudo bash $0 <节点名>"; exit 2; }
+[ $# -ge 1 ] || { echo "用法：sudo bash $0 [主控域名] <节点名>  例：sudo bash $0 us3"; exit 2; }
 NAME="${2:-$1}"
+DOMAIN=""
+[[ $# -ge 2 && "$1" == *.* ]] && DOMAIN="$1"
+[ -n "$DOMAIN" ] || DOMAIN="$(python3 -c 'import json; print(json.load(open("/opt/simvoice/site_config.json"))["api_host"])')" \
+  || { echo "读不到 /opt/simvoice/site_config.json 里的主控域名，请写成：$0 <主控域名> <节点名>"; exit 2; }
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "域名不合法：$DOMAIN"; exit 2; }
-[[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$ ]] || { echo "节点名不合法：$NAME"; exit 2; }
+[[ "$NAME" =~ ^[a-z0-9][a-z0-9_-]{0,27}$ && "$NAME" != us1 ]] || { echo "节点名只能用小写字母、数字、- 和 _，且不能是 us1（主控自己）：$NAME"; exit 2; }
 
 APP_DIR=/opt/simvoice
 SRC="$(cd "$(dirname "$0")" && pwd)"
 
 # ---- 1. 确保注册服务在跑 ----
 if [ ! -f "$APP_DIR/node_enroll.py" ]; then
-  if [ -f "$SRC/../vps/opt-simvoice/node_enroll.py" ]; then
-    install -m 755 "$SRC/../vps/opt-simvoice/node_enroll.py" "$APP_DIR/node_enroll.py"
+  if [ -f "$SRC/../opt-simvoice/node_enroll.py" ]; then
+    # node_enroll.py 会用到 node_rename.py
+    for f in node_rename.py node_enroll.py; do install -m 755 "$SRC/../opt-simvoice/$f" "$APP_DIR/$f"; done
   else
     echo "缺少 $APP_DIR/node_enroll.py，请先部署仓库里的 vps/opt-simvoice/node_enroll.py"; exit 2
   fi
@@ -54,6 +58,13 @@ StandardError=journal
 WantedBy=multi-user.target
 UNIT
 
+# 节点用这个账号回传录音、拉设置；authorized_keys 里每把公钥都限定只能执行 node_ingest.py。
+if ! id xdnode >/dev/null 2>&1; then
+  useradd --system --user-group --home /var/lib/xdnode --create-home --shell /bin/sh xdnode
+  usermod -aG asterisk xdnode
+fi
+install -d -m 700 -o xdnode -g xdnode /var/lib/xdnode/.ssh
+
 mkdir -p /var/lib/simvoice/enroll /var/log/simvoice
 chmod 700 /var/lib/simvoice/enroll
 systemctl daemon-reload
@@ -72,6 +83,7 @@ chmod 600 "/var/lib/simvoice/enroll/$TOKEN"
 # ---- 3. 把节点脚本挂到主控自己的网站上（不依赖 GitHub 是否已推送）----
 SCRIPT_URL="https://raw.githubusercontent.com/tqwsecret/SimVoice-Open/main/vps/scripts/node_install.sh"
 WEBROOT="/www/wwwroot/$DOMAIN"
+[ -d "$WEBROOT" ] || WEBROOT=/var/www/simvoice      # 一键安装脚本的网页目录
 if [ -f "$SRC/node_install.sh" ] && [ -d "$WEBROOT" ]; then
   install -d -m 755 "$WEBROOT/n"
   install -m 644 "$SRC/node_install.sh" "$WEBROOT/n/node_install.sh"

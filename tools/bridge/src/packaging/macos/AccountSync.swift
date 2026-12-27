@@ -78,8 +78,42 @@ enum AccountSync {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    /// 同步：只下载本地没有或内容不同的文件。返回（总数，更新数）。
-    static func sync(progress: @escaping (String) -> Void) async throws -> (Int, Int) {
+    /// 下到 part 并核对，断了再试。成功返回 true；没下好的 part 留着，下次接着下。
+    private static func download(_ url: URL, token: String, to part: URL, sha: String) async throws -> Bool {
+        let fm = FileManager.default
+        for attempt in 0..<5 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: 2_000_000_000) }
+            let start = (try? fm.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
+            if start > 0, sha256(part) == sha { return true }   // 上次已经下完，只是没来得及改名
+            let temp: URL, reply: URLResponse
+            do {
+                (temp, reply) = try await URLSession.shared.download(for: request(url, token: token, range: start))
+            } catch is URLError { continue }
+            defer { try? fm.removeItem(at: temp) }
+            let code = (reply as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 401 { logout(); throw message("登录已过期，请重新登录", "Session expired. Please sign in again.") }
+            if code == 416 { try? fm.removeItem(at: part); continue }   // 手上的比服务器的还长：从头下
+            guard code == 200 || code == 206 else {
+                if code < 500 { return false }
+                continue
+            }
+            if code == 206, start > 0 {
+                let out = try FileHandle(forWritingTo: part)
+                defer { try? out.close() }
+                try out.seekToEnd()
+                try out.write(contentsOf: Data(contentsOf: temp))
+            } else {
+                try? fm.removeItem(at: part)
+                try fm.moveItem(at: temp, to: part)
+            }
+            if sha256(part) == sha { return true }
+            try? fm.removeItem(at: part)
+        }
+        return false
+    }
+
+    /// 同步：只下载本地没有或内容不同的文件。返回（总数，更新数，没下好的数）。
+    static func sync(progress: @escaping (String) -> Void) async throws -> (Int, Int, Int) {
         guard let login = current() else { throw message("还没登录", "Not signed in") }
         guard let manifestURL = URL(string: login.server + "/v1/downloads/manifest") else { throw message("服务器地址不对", "Invalid server address") }
         let (data, response) = try await URLSession.shared.data(for: request(manifestURL, token: login.token))
@@ -88,33 +122,22 @@ enum AccountSync {
         guard status == 200 else { throw message("读清单失败：HTTP \(status)", "Could not read the list: HTTP \(status)") }
         let items = parseManifest(String(decoding: data, as: UTF8.self))
         let fm = FileManager.default
-        var changed = 0
+        var changed = 0, failed = 0
         for item in items {
             let target = destination.appendingPathComponent(item.path)
             if sha256(target) == item.sha { continue }
             try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             let part = target.appendingPathExtension("part")
-            let start = (try? fm.attributesOfItem(atPath: part.path)[.size] as? Int64) ?? 0
             let encoded = item.path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? item.path
-            guard let url = URL(string: login.server + "/v1/downloads/files/" + encoded) else { continue }
+            guard let url = URL(string: login.server + "/v1/downloads/files/" + encoded) else { failed += 1; continue }
             progress(item.path)
-            let (temp, reply) = try await URLSession.shared.download(for: request(url, token: login.token, range: start))
-            let code = (reply as? HTTPURLResponse)?.statusCode ?? 0
-            guard code == 200 || code == 206 else { try? fm.removeItem(at: temp); continue }
-            if code == 206, start > 0, let out = try? FileHandle(forWritingTo: part) {
-                out.seekToEndOfFile(); out.write(try Data(contentsOf: temp)); try? out.close()
-                try? fm.removeItem(at: temp)
-            } else {
-                try? fm.removeItem(at: part)
-                try fm.moveItem(at: temp, to: part)
-            }
-            guard sha256(part) == item.sha else { try? fm.removeItem(at: part); continue }
+            guard try await download(url, token: login.token, to: part, sha: item.sha) else { failed += 1; continue }
             try? fm.removeItem(at: target)
             try fm.moveItem(at: part, to: target)
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
             changed += 1
         }
-        return (items.count, changed)
+        return (items.count, changed, failed)
     }
 
     private static func message(_ chinese: String, _ english: String) -> NSError {

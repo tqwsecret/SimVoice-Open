@@ -229,6 +229,24 @@ def finish(root, ident):
         # Idempotent: a second hangup/finalize must never revive a deleted recording.
         db.execute("UPDATE recordings SET status=?,duration=? WHERE id=? AND status='recording'",(status,duration,ident))
 
+def recover_stale(root, now=None, idle=3600):
+    """通话中 Asterisk 崩溃或机器重启时没人调 finish，录音会永远停在 'recording'：列表不显示、节点不上传、也不清理。
+    音频文件一小时没再写过就按现有内容收尾。返回处理的条数。"""
+    now = time.time() if now is None else now
+    with connection(root) as db:
+        rows = db.execute("SELECT id,created_at FROM recordings WHERE status='recording' AND created_at<?",
+                          (now - idle,)).fetchall()
+    done = 0
+    for row in rows:
+        try:
+            touched = path(root, row['id']).stat().st_mtime
+        except OSError:
+            touched = row['created_at']
+        if touched < now - idle:
+            finish(root, row['id'])
+            done += 1
+    return done
+
 def listing(root, device_ids=None, limit=200, owner_id=None):
     """录音列表（新的在前）。
 

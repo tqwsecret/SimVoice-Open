@@ -24,6 +24,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from node_rename import nginx_bin
+
 TOKEN_DIR = Path('/var/lib/simvoice/enroll')
 KEY_FILE = Path('/var/lib/xdnode/.ssh/authorized_keys')
 LOCK_FILE = Path('/var/lib/simvoice/enroll/.lock')
@@ -41,6 +43,8 @@ TUNNEL_KEY = '/root/.ssh/id_ed25519_us2ws'
 UNIT_DIR = Path('/etc/systemd/system')
 NGINX_INC = Path('/www/server/nginx/conf/simvoice-ws-nodes.inc')
 NGINX_SITE_DIR = Path('/www/server/panel/vhost/nginx')
+PLAIN_SITE = Path('/etc/nginx/sites-available/simvoice')
+PLAIN_INC = Path('/etc/nginx/simvoice-ws-nodes.inc')
 FIRST_PORT = 18090
 WEB_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,27}$')        # 进 ws_path，App 只认 /[A-Za-z0-9_-]{1,32}
 HOST_RE = re.compile(r'^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$')
@@ -198,7 +202,19 @@ def ensure_include(site_text, inc_path=NGINX_INC):
     return site_text.replace(anchor, line + '\n' + anchor, 1)
 
 
+def site_conf_for(api_host):
+    """主控的 nginx 站点配置和节点 include 文件：宝塔面板的位置，或一键安装脚本（系统自带 nginx）的位置。"""
+    bt = NGINX_SITE_DIR / ('%s.conf' % api_host)
+    if bt.is_file():
+        return bt, NGINX_INC
+    if PLAIN_SITE.is_file():
+        return PLAIN_SITE, PLAIN_INC
+    return None, None
+
+
 def run(cmd):
+    if cmd[0] == 'nginx':
+        cmd = [nginx_bin()] + cmd[1:]     # 宝塔的 nginx 不在 PATH 里
     return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
 
 
@@ -216,9 +232,9 @@ def setup_web(name, host, host_key, client_ip):
         api_host = json.loads(SITE_FILE.read_text())['api_host']
     except (OSError, ValueError, KeyError):
         return '读不到主控的 site_config.json'
-    site_conf = NGINX_SITE_DIR / ('%s.conf' % api_host)
-    if not site_conf.is_file():
-        return '找不到主控的 nginx 站点配置 %s' % site_conf
+    site_conf, nginx_inc = site_conf_for(api_host)
+    if site_conf is None:
+        return '找不到主控的 nginx 站点配置（%s 或 %s）' % (NGINX_SITE_DIR / ('%s.conf' % api_host), PLAIN_SITE)
 
     with open(LOCK_FILE, 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -246,10 +262,10 @@ def setup_web(name, host, host_key, client_ip):
         run(['systemctl', 'enable', '--now', unit.name])
 
         # nginx：重写 include 文件 + 确保站点配置里有 include；nginx -t 不过就两份都还原
-        old_site, old_inc = site_conf.read_text(), (NGINX_INC.read_text() if NGINX_INC.exists() else None)
+        old_site, old_inc = site_conf.read_text(), (nginx_inc.read_text() if nginx_inc.exists() else None)
         try:
-            NGINX_INC.write_text(nginx_locations(registry, old_site))
-            site_conf.write_text(ensure_include(old_site))
+            nginx_inc.write_text(nginx_locations(registry, old_site))
+            site_conf.write_text(ensure_include(old_site, nginx_inc))
             test = run(['nginx', '-t'])
             if test.returncode != 0:
                 raise RuntimeError('nginx -t 失败：%s' % (test.stderr or test.stdout)[-300:])
@@ -257,9 +273,9 @@ def setup_web(name, host, host_key, client_ip):
         except Exception as error:
             site_conf.write_text(old_site)
             if old_inc is None:
-                NGINX_INC.unlink(missing_ok=True)
+                nginx_inc.unlink(missing_ok=True)
             else:
-                NGINX_INC.write_text(old_inc)
+                nginx_inc.write_text(old_inc)
             return 'nginx 配置失败，已还原：%s' % error
 
     # site_config.py 启动时合并 nodes.json：重启后 App 拉配置就会连 /ws-<名>

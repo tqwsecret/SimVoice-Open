@@ -16,6 +16,10 @@ HALLUCINATION = ('字幕制作', '字幕製作', '请不吝点赞', '請不吝�
 ALLOWED_LANGUAGES = ('zh', 'yue', 'en')
 class Busy(Exception):pass
 
+def _plain_digits(unit, copies):
+    """连着的同一数字（10000、13800000000、尾号 8888）是正常内容，不是复读；再长就不像号码或金额了。"""
+    return unit.isdigit() and len(unit) * copies <= 12
+
 def _repeated_only(tokens):
     """整段是不是同一个小片段在循环（「不可不可 不可不可 …」）。"""
     count = len(tokens)
@@ -39,7 +43,7 @@ def _repeated_cjk(text):
             copies = 0
             while cursor + size <= total and compact[cursor:cursor + size] == unit:
                 cursor += size; copies += 1
-            if copies >= 4 and copies * size >= total * 0.5: return True
+            if copies >= 4 and copies * size >= total * 0.5 and not _plain_digits(unit, copies): return True
             index = cursor if copies else index + 1
     return False
 
@@ -56,7 +60,7 @@ def _trim_repetition(text):
             cursor = index + size; copies = 1
             while cursor + size <= total and text[cursor:cursor + size] == unit:
                 cursor += size; copies += 1
-            if copies >= 4 and cursor >= total - 2:
+            if copies >= 4 and cursor >= total - 2 and not _plain_digits(unit, copies):
                 cut = min(cut, index)
                 index = cursor
             else:
@@ -70,7 +74,7 @@ def _dominant_chars(text, limit=0.45):
 
     短句不判（英文 10 个字母里 e/h 出现几次是正常的），只对长文本生效。
     """
-    compact = re.sub(r'[\s，。？！、,.?!]', '', text)
+    compact = re.sub(r'[\s\d，。？！、,.?!]', '', text)      # 数字不算：号码、金额里 0 多很正常
     if len(compact) < 12: return False
     counts = {}
     for char in compact:
@@ -99,7 +103,8 @@ def sanitize(text, language=None):
     if language:
         if language not in ALLOWED_LANGUAGES: return ''
         expected = 'han' if language in ('zh', 'yue') else ('kana' if language == 'ja' else 'latin')
-        if _script(cleaned) != expected: return ''
+        # 只报了一串号码（没有任何文字）时看不出语言，照样保留。
+        if any(ch.isalpha() for ch in cleaned) and _script(cleaned) != expected: return ''
     return cleaned
 
 def idle():
@@ -181,6 +186,7 @@ def main():
         try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:return
         jobs.recover(ROOT)
+        storage.recover_stale(ROOT)
         # 不再用「管理员的全局开关」当整站开关，
         # 也不让关闭转写的账号堵住队首：逐台设备按它所属账号的策略筛选。
         if not idle():return

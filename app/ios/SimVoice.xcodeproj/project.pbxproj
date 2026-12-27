@@ -15,6 +15,7 @@
 		E50000000000000000000001 /* SipClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50000000000000000000002 /* SipClient.swift */; };
 		E50000000000000000000003 /* CallMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = E50000000000000000000004 /* CallMedia.swift */; };
 		B20000000000000000000001 /* AdaptiveUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = B20000000000000000000002 /* AdaptiveUI.swift */; };
+		B21000000000000000000001 /* MessageInput.swift in Sources */ = {isa = PBXBuildFile; fileRef = B21000000000000000000002 /* MessageInput.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -25,6 +26,7 @@
 		D40000000000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		A10000000000000000000002 /* VoiceEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceEngine.swift; sourceTree = "<group>"; };
 		B20000000000000000000002 /* AdaptiveUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdaptiveUI.swift; sourceTree = "<group>"; };
+		B21000000000000000000002 /* MessageInput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MessageInput.swift; sourceTree = "<group>"; };
 		E50000000000000000000002 /* SipClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SipClient.swift; sourceTree = "<group>"; };
 		E50000000000000000000004 /* CallMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallMedia.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -56,6 +58,7 @@
 				000000000000000000000006 /* SimVoiceApp.swift */,
 				A10000000000000000000002 /* VoiceEngine.swift */,
 				B20000000000000000000002 /* AdaptiveUI.swift */,
+				B21000000000000000000002 /* MessageInput.swift */,
 				E50000000000000000000002 /* SipClient.swift */,
 				E50000000000000000000004 /* CallMedia.swift */,
 				000000000000000000000020 /* Assets.xcassets */,
@@ -144,6 +147,7 @@
 				A10000000000000000000001 /* VoiceEngine.swift in Sources */,
 				000000000000000000000008 /* SimVoiceApp.swift in Sources */,
 				B20000000000000000000001 /* AdaptiveUI.swift in Sources */,
+				B21000000000000000000001 /* MessageInput.swift in Sources */,
 				E50000000000000000000001 /* SipClient.swift in Sources */,
 				E50000000000000000000003 /* CallMedia.swift in Sources */,
 			);
@@ -178,7 +182,7 @@
 				CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION = YES;
 				CODE_SIGN_ENTITLEMENTS = "SimVoice/SimVoice.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 38;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SimVoice/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = SimVoice;
@@ -210,7 +214,7 @@
 				CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION = YES;
 				CODE_SIGN_ENTITLEMENTS = "SimVoice/SimVoice.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 35;
+				CURRENT_PROJECT_VERSION = 38;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "SimVoice/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = SimVoice;

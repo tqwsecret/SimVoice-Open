@@ -20,12 +20,11 @@ import sys
 import time
 from pathlib import Path
 
-SITE_FILE = Path(os.environ.get("SIMVOICE_SITE_CONFIG") or "/opt/simvoice/site_config.json")
+SITE_FILE = Path(os.environ.get("SIMVOICE_SITE_CONFIG") or "/opt/simvoice/site_config.json").resolve()   # 一键安装的是软链
 NODES_FILE = Path("/var/lib/simvoice/nodes.json")
 UNIT_DIR = Path("/etc/systemd/system")
 KEY_FILE = Path("/var/lib/xdnode/.ssh/authorized_keys")
 KNOWN_HOSTS = Path("/root/.ssh/known_hosts")
-NGINX_INC = Path("/www/server/nginx/conf/simvoice-ws-nodes.inc")
 DB_FILE = Path(os.environ.get("SIMVOICE_APP_DB") or "/var/lib/simvoice/sms.sqlite3")
 MASTER = "us1"
 
@@ -118,13 +117,14 @@ def main(argv):
         tmp.write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n")
         os.chmod(tmp, 0o644)
         tmp.replace(NODES_FILE)
-        if NGINX_INC.exists():
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            from node_enroll import nginx_locations
-            old_inc = NGINX_INC.read_text()
-            NGINX_INC.write_text(nginx_locations(registry))
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from node_enroll import nginx_locations, site_conf_for
+        site_conf, nginx_inc = site_conf_for(site.get("api_host"))
+        if nginx_inc and nginx_inc.exists():
+            old_inc = nginx_inc.read_text()
+            nginx_inc.write_text(nginx_locations(registry, site_conf.read_text()))
             if run(["nginx", "-t"]).returncode != 0:
-                NGINX_INC.write_text(old_inc)
+                nginx_inc.write_text(old_inc)
                 print("警告：nginx -t 不通过，/ws-%s 入口没删（不影响通话）" % name)
             else:
                 run(["nginx", "-s", "reload"])

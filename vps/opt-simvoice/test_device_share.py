@@ -3,6 +3,7 @@
 import json
 import tempfile
 import unittest
+from unittest import mock
 
 import server
 import test_isolation
@@ -60,6 +61,11 @@ class DeviceShareTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.call("calls/state?id=" + calls[0]["id"], token=demo)[1]["state"], "ringing")
 
+        # 被共享的人删通话记录：删不掉，也不能把机主的同步记录弄没
+        self.call("device/call", {"id": "u2:call:1", "number": "+15551234567", "state": "missed"}, token=self.device2_token)
+        self.assertEqual(self.call("calls/delete", {"id": calls[0]["id"]}, token=demo)[1]["deleted"], 0)
+        self.assertEqual(len(self.call("calls?after=0", token=self.user2)[1]["items"]), 2)
+
         # 不能管理：切线路、测速、看日志一律当不存在
         self.assertEqual(self.call("devices/%d/route" % self.device2_id, {"route": "us1"}, token=demo)[0], 404)
         self.assertEqual(self.call("devices/%d/route-test" % self.device2_id, {}, token=demo)[0], 404)
@@ -68,6 +74,13 @@ class DeviceShareTest(unittest.TestCase):
         other = self.register("other@example.com")
         self.assertEqual(self.call("devices", token=other)[1]["items"], [])
         self.assertEqual(self.call("messages", token=other)[1], [])
+
+    def test_new_sms_notifies_owner_and_shared(self):
+        self.share_to_demo()
+        with mock.patch.object(server, "notify_push") as push:
+            self.call("device/incoming", {"id": "u2:9", "number": "+15551234567", "body": "hello"}, token=self.device2_token)
+        self.assertEqual(sorted(c.args[2] for c in push.call_args_list),
+                         sorted([self.user_id("user2@example.com"), self.user_id("demo@example.com")]))
 
     def test_owner_change_ends_share(self):
         demo = self.share_to_demo()

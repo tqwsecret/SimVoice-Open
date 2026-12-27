@@ -260,6 +260,8 @@ struct VoiceHistory: Codable, Identifiable {
     /// 系统批准去电后要拨的号码（补好国家码后的真实号码 + 是否回声测试）。
     /// 拨号那一刻选定的网关和节点也一起记下：系统批准是异步的，这期间根视图的轮询可能换掉当前网关。
     private var pendingDial: (number: String, echo: Bool, device: Int?, host: String?)?
+    /// 每次拨号一个编号。准备阶段要等几秒，这期间挂断再拨别的号码，旧的那次醒来后不能再打出去。
+    private var dialAttempt: UUID?
     private var pushIncoming: (number: String, id: String, device: Int?)?
     private var pushAnswered = false
     @Published private(set) var pushWaiting = false
@@ -519,7 +521,7 @@ struct VoiceHistory: Codable, Identifiable {
         connectingTask?.cancel(); connectingTask = nil
         noticeClearTask?.cancel(); noticeClearTask = nil
         clearPushState()
-        declinedPush = nil; pendingDial = nil
+        declinedPush = nil; pendingDial = nil; dialAttempt = nil
         audioWatchdog?.cancel(); audioWatchdog = nil
         call?.onEvent = nil
         call?.hangup()
@@ -666,6 +668,7 @@ struct VoiceHistory: Codable, Identifiable {
             setRegistration(true)
         } else {
             // 空闲退到后台：注销（来电改由 VoIP 推送唤醒），给注销请求留 3 秒发出去。
+            finishBackgroundTask()   // 后台 → 切换器 → 后台时会连着来两次：上一个不结束，系统到点会杀掉 App
             backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "SIP unregister") { [weak self] in
                 Task { @MainActor in self?.finishBackgroundTask() }
             }
@@ -744,23 +747,26 @@ struct VoiceHistory: Codable, Identifiable {
             CallKitManager.shared.reportEnded()
             return
         }
+        let attempt = UUID()
+        dialAttempt = attempt
         do {
             hasCall = true
             remoteNumber = echo ? "600 · 回声测试" : number
             callText = "正在拨号"
             notice = ""
             let ice = await freshIceForCall() ?? credentials.ice
-            guard hasCall else { return }
+            guard hasCall, dialAttempt == attempt else { return }
             let media = try CallMedia(ice: ice)
             self.media = media
             let offer = try await media.makeOffer()
-            guard self.media === media, hasCall else { media.close(); return }
+            guard self.media === media, hasCall, dialAttempt == attempt else { media.close(); return }
             var headers: [(String, String)] = []
             if !echo, let device { headers.append(("X-SimVoice-Device", "\(device)")) }
             let outgoing = ua.call(number, offer: offer, extraHeaders: headers)
             adopt(outgoing, displayNumber: echo ? "600 · 回声测试" : number,
                   historyNumber: echo ? "600" : number, device: device)
         } catch {
+            guard dialAttempt == attempt else { return }   // 已经挂断并重拨：别动新的那一通
             media?.close(); media = nil
             hasCall = false; callText = ""; remoteNumber = ""
             CallKitManager.shared.reportEnded()
@@ -1016,6 +1022,7 @@ struct VoiceHistory: Codable, Identifiable {
                 CallKitManager.shared.reportEnded()
             } else if hasCall {
                 // 还在收集候选、INVITE 还没发出：直接收掉。
+                dialAttempt = nil
                 media?.close(); media = nil
                 hasCall = false; callText = ""; remoteNumber = ""; pendingDial = nil
                 CallKitManager.shared.reportEnded()
@@ -1164,6 +1171,8 @@ struct CallsView: View {
         let detail: String
         let date: Date?
         let device: Int?
+        /// 隐藏号码（「未知号码」）没法回拨、回短信。
+        var reachable: Bool { number.contains(where: \.isNumber) }
     }
     private func shownNumber(_ raw: String, device: Int?) -> String {
         let mcc = device.flatMap { id in store.devices.first(where: { $0.id == id })?.mcc } ?? voice.simMCC
@@ -1308,7 +1317,7 @@ struct CallsView: View {
         .contentShape(Rectangle())
     }
     private func redial(_ row: CallLogRow) {
-        guard voice.registered, !voice.hasCall, !voice.operationPending else { selected = row; return }
+        guard row.reachable, voice.registered, !voice.hasCall, !voice.operationPending else { selected = row; return }
         voice.digits = DialPlan.stripDevicePrefix(row.number)
         useRowGateway(row, store, voice)
         Task {
@@ -1358,9 +1367,9 @@ struct CallDetailView: View {
                 }
                 Section {
                     Button { dial() } label: { Label(lang.t("回拨"), systemImage: "phone.fill") }
-                        .disabled(!voice.registered || voice.hasCall || voice.operationPending)
+                        .disabled(!row.reachable || !voice.registered || voice.hasCall || voice.operationPending)
                     Button { store.draftNumber = row.number; store.draftChanged(); compose = true } label: { Label(lang.t("发送短信"), systemImage: "message.fill") }
-                        .disabled(!store.connected || !store.smsEnabled)
+                        .disabled(!row.reachable || !store.connected || !store.smsEnabled)
                 }
                 if !voice.registered {
                     Section {
@@ -1919,6 +1928,8 @@ struct VoicemailView: View {
     @State private var player: AVAudioPlayer?
     /// 正在播放的那条录音 id（详情页靠它决定按钮显示「播放」还是「停止」）。
     @State private var playingID: String?
+    /// 正显示在屏幕上的那条详情；录音下载完要核对，已经离开就不能再出声。
+    @State private var openDetail: String?
     @State private var cached: [String: URL] = [:]
     @State private var pendingDelete: VoiceRow?
     @State private var translated: [String: String] = [:]
@@ -2007,7 +2018,11 @@ struct VoicemailView: View {
         }
         // 两栏时若选中的录音被删/被筛掉，右侧回到占位页。
         .onChange(of: items) { list in
-            if let current = selectedRow, !list.contains(where: { $0.id == current.id }) { selectedRow = nil }
+            // 下载完、转写回来后这一行内容变了：换成新的，左侧才保持选中。
+            if let current = selectedRow {
+                let fresh = list.first { $0.id == current.id }
+                if fresh != current { selectedRow = fresh }
+            }
         }
     }
     /// 语音列表本体：compact 走 path 推入详情；regular 用 selection 交给右侧分栏。
@@ -2143,7 +2158,11 @@ struct VoicemailView: View {
                 do { try await Task.sleep(nanoseconds: 200_000_000) } catch { break }
             }
         }
-        .onDisappear { finishPlayback() }
+        .onAppear { openDetail = row.id }
+        .onDisappear {
+            finishPlayback()
+            if openDetail == row.id { openDetail = nil }
+        }
         .sheet(item: $action) { act in
             switch act {
             case .translate(let id, let text):
@@ -2335,7 +2354,7 @@ struct VoicemailView: View {
             try? data.write(to: target, options: LocalFile.options)
             cached[row.id] = target; url = target
         }
-        guard let url, !voice.hasCall else { return }
+        guard let url, !voice.hasCall, openDetail == row.id else { return }   // 等下载时来电了，或已经离开这条
         do {
             player?.stop()
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
