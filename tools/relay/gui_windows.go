@@ -428,6 +428,7 @@ func runGUI() {
 	err := MainWindow{
 		AssignTo: &mw,
 		Title:    appTitle,
+		Icon:     2, // exe 里的图标编号：build.sh 先放 manifest（1），再放图标（2）
 		Size:     Size{Width: 780, Height: 760},
 		MinSize:  Size{Width: 560, Height: 480},
 		Font:     Font{Family: "Microsoft YaHei UI", PointSize: 10},
