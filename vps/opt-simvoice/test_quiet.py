@@ -10,6 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import quiet
+import greetings
 import server
 import voice_storage
 
@@ -358,38 +359,75 @@ class QuietAgiTests(unittest.TestCase):
         self.assertEqual((seen["XD_QUIET"], seen["XD_QUIET_ANSWER"]), ("mute", "1"))
 
 
-class GreetingAgiTests(unittest.TestCase):
-    """单块板子专用提示音：只对这台板子、这个机主生效，其他情况放通用的。"""
-    def run_policy(self, files, device, data):
-        import sys, voice_agi
-        with tempfile.TemporaryDirectory() as root:
-            voice_storage.init(root, server.DEFAULTS)
-            for name in files: (Path(root) / name).write_bytes(b"x")
-            seen = {}
-            names = ("ROOT", "SOUNDS", "variable", "get", "current_device", "policy")
-            old = [getattr(voice_agi, name) for name in names]
-            fake = (root, root, lambda name, value: seen.__setitem__(name, str(value)), lambda name: "",
-                    lambda env: device, lambda: data)
-            argv, stdin = sys.argv, sys.stdin
-            try:
-                for name, value in zip(names, fake): setattr(voice_agi, name, value)
-                sys.argv = ["voice_agi.py", "policy"]
-                sys.stdin = io.StringIO("agi_channel: PJSIP/1001-0001\n\n")
-                voice_agi.main()
-            finally:
-                sys.argv, sys.stdin = argv, stdin
-                for name, value in zip(names, old): setattr(voice_agi, name, value)
-            return seen
+class GreetingTests(unittest.TestCase):
+    """公共留言模板：管理、节点同步、来电时取哪一段。"""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        voice_storage.init(self.root, server.DEFAULTS)
 
-    def test_own_greeting_only_for_device_and_owner(self):
-        files = ["simvoice-greeting-7-3.wav"]
-        self.assertEqual(self.run_policy(files, 7, {"devices": {"7": 3}})["XD_GREETING"], "simvoice-greeting-7-3")
-        for device, data in ((8, {"devices": {"7": 3, "8": 3}}),   # 别的板子
-                             (7, {"devices": {"7": 4}}),            # 换了机主
-                             (7, {}), (0, {"devices": {"7": 3}})):  # 没有策略 / 认不出板子
-            seen = self.run_policy(files, device, data)
-            self.assertEqual(seen["XD_GREETING"], "")
-            self.assertEqual(seen["XD_MODE"], "off")
+    def wav(self, name="a.wav", rate=8000, frames=800, fill=b"\1\0"):
+        import wave
+        target = Path(self.root) / name
+        with wave.open(str(target), "wb") as audio:
+            audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(rate)
+            audio.writeframes(fill * frames)
+        return target
+
+    def policy(self, prefs):
+        import sys, voice_agi
+        voice_storage.save_device_settings(self.root, 7, prefs)
+        seen = {}
+        names = ("ROOT", "variable", "get", "current_device")
+        old = [getattr(voice_agi, name) for name in names]
+        fake = (self.root, lambda name, value: seen.__setitem__(name, str(value)), lambda name: "", lambda env: 7)
+        argv, stdin = sys.argv, sys.stdin
+        try:
+            for name, value in zip(names, fake): setattr(voice_agi, name, value)
+            sys.argv = ["voice_agi.py", "policy"]
+            sys.stdin = io.StringIO("agi_channel: PJSIP/1001-0001\n\n")
+            voice_agi.main()
+        finally:
+            sys.argv, sys.stdin = argv, stdin
+            for name, value in zip(names, old): setattr(voice_agi, name, value)
+        return seen
+
+    def test_add_rename_remove(self):
+        ident = greetings.add(self.root, self.wav(), "留言 1")
+        self.assertEqual(greetings.add(self.root, self.wav(), "新名字"), ident)
+        self.assertEqual(greetings.listing(self.root), [{"id": ident, "name": "新名字"}])
+        for bad in (dict(rate=16000), dict(frames=0), dict(frames=61 * 8000)):
+            with self.assertRaises(ValueError): greetings.add(self.root, self.wav("b.wav", **bad), "x")
+        with self.assertRaises(ValueError): greetings.remove(self.root, "../a")
+        greetings.remove(self.root, ident)
+        self.assertEqual(greetings.listing(self.root), [])
+
+    def test_call_uses_selected_or_default(self):
+        ident = greetings.add(self.root, self.wav(), "留言 1")
+        self.assertEqual(self.policy({"greeting": ident})["XD_GREETING"], str(Path(self.root) / "greetings" / ident))
+        for value in ("", "0" * 12, "../../a", 5):      # 默认 / 已删 / 坏值：放系统默认，其他设置照常
+            seen = self.policy({"greeting": value, "answer_mode": "immediate"})
+            self.assertEqual((seen["XD_GREETING"], seen["XD_MODE"]), ("", "immediate"))
+
+    def test_node_sync(self):
+        import node_ingest
+        one = greetings.add(self.root, self.wav(), "留言 1")
+        two = greetings.add(self.root, self.wav("b.wav", fill=b"\2\0"), "留言 2")
+        self.assertEqual(node_ingest.state(self.root)["greetings"], [one, two])
+        with tempfile.TemporaryDirectory() as node:
+            fetched = []
+            def fetch(ident):
+                fetched.append(ident)
+                return greetings.path(self.root, ident).read_bytes()
+            have = lambda: sorted(file.stem for file in (Path(node) / "greetings").glob("*.wav"))
+            greetings.sync(node, [one, two], fetch)
+            greetings.sync(node, [one, two], fetch)
+            self.assertEqual((have(), len(fetched)), (sorted([one, two]), 2))    # 有了就不再取
+            greetings.sync(node, [two], fetch)
+            self.assertEqual(have(), [two])
+            with self.assertRaises(ValueError): greetings.sync(node, [one, two], lambda ident: b"broken")
+            self.assertEqual(have(), [two])
 
 
 if __name__ == "__main__":

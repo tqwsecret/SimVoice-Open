@@ -13,6 +13,7 @@
   const $ = (id) => document.getElementById(id);
   const audio = $("remote-audio");
   const voiceAudio = $("voice-audio");
+  const greetingAudio = new Audio();      // 设置里试听留言模板
 
   // ------------------------------------------------------------ 图标
 
@@ -1345,6 +1346,7 @@
   }
 
   function stopVoice() {
+    greetingAudio.pause();
     voiceAudio.pause();
     voiceAudio.removeAttribute("src");
     S.playingId = "";
@@ -1506,7 +1508,7 @@
     return "";
   }
 
-  const deviceForm = { id: 0, loaded: false, answer_mode: "off", answer_delay: 20, recording: "off", transcribe_language: "auto" };
+  const deviceForm = { id: 0, loaded: false, answer_mode: "off", answer_delay: 20, recording: "off", transcribe_language: "auto", greeting: "", greetings: [] };
   let deviceSettingsLoadGen = 0;
   let quietLoadGen = 0;
   // 上网方式（/network，和 App「上网方式」页同一套接口）。
@@ -1606,6 +1608,9 @@
       deviceForm.answer_delay = Math.min(Math.max(Number(pick("answer_delay")) || 20, 5), 20);
       deviceForm.recording = pick("recording") || "off";
       deviceForm.transcribe_language = pick("transcribe_language") || "auto";
+      deviceForm.greetings = payload.greetings || [];
+      // 选的那段已被删掉：服务器放的是系统默认，这里也照实显示。
+      deviceForm.greeting = deviceForm.greetings.some((item) => item.id === pick("greeting")) ? pick("greeting") : "";
       deviceForm.loaded = true;
       if (sheet && sheets.includes(sheet)) sheet.render();
     } catch (_) {
@@ -1735,6 +1740,8 @@
           <div class="note-cell">接听设置</div>
           ${select("st-answer", "自动接听", [["off", "关闭"], ["immediate", "服务器立即接听"], ["after_delay", "无人接听后接管"]], deviceForm.answer_mode)}
           <div class="cell"><span>响铃 ${deviceForm.answer_delay} 秒</span><span class="stepper"><button type="button" id="st-delay-minus" aria-label="减少">−</button><button type="button" id="st-delay-plus" aria-label="增加">+</button></span></div>
+          ${select("st-greeting", "留言", [["", "系统默认"], ...deviceForm.greetings.map((item) => [item.id, item.name])], deviceForm.greeting)}
+          ${deviceForm.greeting ? `<button class="cell btn" type="button" id="st-greeting-play">试听留言</button>` : ""}
           ${select("st-recording", "录音范围", [["off", "关闭"], ["automatic", "自动接听的电话"], ["all", "全部 SIM 通话"]], deviceForm.recording)}
           ${select("st-language", "识别语言", [["auto", "自动识别"], ["zh", "中文"], ["en", "English"]], deviceForm.transcribe_language)}
           <button class="cell btn" type="button" id="st-device-save" ${deviceForm.loaded && deviceForm.id === device.id ? "" : "disabled"}>保存这台 SIM 的设置</button>
@@ -1889,6 +1896,28 @@
     keep("#st-answer", "answer_mode");
     keep("#st-recording", "recording");
     keep("#st-language", "transcribe_language");
+    const greetingSelect = $$("#st-greeting");
+    if (greetingSelect) greetingSelect.onchange = () => {
+      greetingAudio.pause();
+      deviceForm.greeting = greetingSelect.value;
+      sheet.render();      // 「试听留言」跟着出现 / 消失
+    };
+    bind("#st-greeting-play", async () => {
+      const id = deviceForm.greeting;
+      if (S.callPhase !== "idle") { toast("通话中不能播放录音"); return; }
+      try {
+        const response = await fetch(`/v1/greetings/${id}/audio`, { headers: { Authorization: "Bearer " + S.token } });
+        if (!response.ok) throw new Error("留言播放失败，请重试");
+        const audio = await response.blob();
+        if (deviceForm.greeting !== id || S.callPhase !== "idle") return;   // 等下载时改选了或来电了
+        stopVoice();
+        URL.revokeObjectURL(greetingAudio.src);
+        greetingAudio.src = URL.createObjectURL(audio);
+        await greetingAudio.play();
+      } catch (error) {
+        toast(error.message || "无法播放");
+      }
+    });
     const qkeep = (id, key) => {
       const node = $$(id);
       if (node) node.onchange = () => {
@@ -1942,6 +1971,7 @@
           answer_mode: deviceForm.answer_mode,
           answer_delay: deviceForm.answer_delay,
           recording: deviceForm.recording,
+          greeting: deviceForm.greeting,
           transcribe_language: deviceForm.transcribe_language,
           transcribe_language_used: deviceForm.transcribe_language === "auto" ? "" : deviceForm.transcribe_language,
         });

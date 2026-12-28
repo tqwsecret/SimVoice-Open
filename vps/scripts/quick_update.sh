@@ -46,7 +46,7 @@ if [ $IS_CONTROLLER = 0 ] && [ $IS_NODE = 0 ]; then
 fi
 ROLE=$([ $IS_CONTROLLER = 1 ] && echo controller || echo node)
 GIT_MODE=$([ -d "$APP_DIR/.git" ] && echo 1 || echo 0)
-# 纯节点（扁平部署）只同步这三个文件：节点上的 voice_storage 等模块和主控版本不同，
+# 纯节点（扁平部署）只同步这几个文件：节点上的 voice_storage 等模块和主控版本不同，
 # 整体覆盖会混搭（节点上的 voice_storage 等和主控版本不同）。
 NODE_ONLY=0
 [ $IS_CONTROLLER = 0 ] && [ $IS_NODE = 1 ] && NODE_ONLY=1
@@ -125,8 +125,8 @@ else
     esac
     if [ $NODE_ONLY = 1 ]; then
       case "$name" in
-        node_sync.py|voice_agi.py|quiet.py) ;;
-        *) continue ;;   # 节点只动这三个，其余模块版本与主控不同
+        node_sync.py|voice_agi.py|quiet.py|greetings.py) ;;
+        *) continue ;;   # 节点只动这几个，其余模块版本与主控不同
       esac
     fi
     if [ ! -e "$APP_DIR/$name" ] || ! cmp -s "$f" "$APP_DIR/$name"; then

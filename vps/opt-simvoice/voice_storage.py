@@ -5,7 +5,8 @@ from contextlib import contextmanager
 
 # 这几项只属于「单台 SIM 设备」，没有覆盖时的固定默认值（不再继承 App 全局设置）。
 DEVICE_DEFAULTS = {"answer_mode": "off", "answer_delay": 20, "recording": "off",
-                   "transcribe_language": "auto", "transcribe_language_used": ""}
+                   "transcribe_language": "auto", "transcribe_language_used": "",
+                   "greeting": ""}      # 留言模板编号（greetings.py）；空 = 系统默认
 
 @contextmanager
 def connection(root):

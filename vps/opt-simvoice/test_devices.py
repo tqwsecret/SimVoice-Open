@@ -1391,7 +1391,7 @@ class DeviceSettingsTests(unittest.TestCase):
         code, data = self.call("devices/1/settings")
         self.assertEqual(code, 200)
         self.assertEqual(data["overrides"], {})
-        self.assertEqual(data["effective"], server.DEFAULTS)
+        self.assertEqual(data["effective"], {**server.DEFAULTS, "greeting": ""})
         # 给设备 1 单独覆盖识别语言：只影响设备 1 的有效设置，全局不动。
         code, data = self.call("devices/1/settings", {"transcribe_language": "zh", "transcribe_language_used": "zh"})
         self.assertEqual(code, 200)
@@ -1409,6 +1409,25 @@ class DeviceSettingsTests(unittest.TestCase):
         # 不存在的设备 / 不认识的子路径。
         self.assertEqual(self.call("devices/999/settings")[0], 404)
         self.assertEqual(self.call("devices/1/whatever")[0], 404)
+
+    def test_choose_greeting(self):
+        import greetings, wave
+        source = self.root / "g.wav"
+        with wave.open(str(source), "wb") as audio:
+            audio.setnchannels(1); audio.setsampwidth(2); audio.setframerate(8000); audio.writeframes(b"\1\0" * 800)
+        ident = greetings.add(str(self.root), source, "留言 1")
+        chosen = lambda: voice_storage.settings_for(str(self.root), 1)["greeting"]
+        code, data = self.call("devices/1/settings")
+        self.assertEqual((code, data["greetings"], data["effective"]["greeting"]), (200, [{"id": ident, "name": "留言 1"}], ""))
+        self.assertEqual(self.call("devices/1/settings", {"answer_mode": "immediate", "greeting": ident})[0], 200)
+        self.assertEqual(chosen(), ident)
+        # 旧版 App 保存时不带这一项：不能冲掉已选的。
+        self.assertEqual(self.call("devices/1/settings", {"answer_mode": "off"})[0], 200)
+        self.assertEqual(chosen(), ident)
+        for bad in ("0" * 12, "../x", 3):
+            self.assertEqual(self.call("devices/1/settings", {"greeting": bad})[0], 400)
+        self.assertEqual(self.call("devices/1/settings", {"greeting": ""})[0], 200)
+        self.assertEqual(chosen(), "")
 
     def test_device_answering_never_follows_global(self):
         """ 自动接听只按这台 SIM：全局改了也不能影响没有覆盖的设备。"""
@@ -1436,7 +1455,7 @@ class DeviceSettingsTests(unittest.TestCase):
         voice_storage.save_device_settings(str(self.root), 2, {"transcribe_language_used": "zh"})
         self.assertEqual(transcribe_worker.call_settings(str(self.root), ident2)["transcribe_language_used"], "zh")
         self.assertEqual(transcribe_worker.call_settings(str(self.root), ident1),
-                         voice_storage.settings(str(self.root)))
+                         {**voice_storage.settings(str(self.root)), "greeting": ""})
 
 
 if __name__ == "__main__":

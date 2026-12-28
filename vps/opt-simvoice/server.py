@@ -13,6 +13,7 @@ import device_link
 import device_admin
 import device_log
 import download_share
+import greetings
 import ip_isp
 import message_trash
 import net_mode
@@ -85,7 +86,7 @@ MAX_DEVICES_PER_ACCOUNT = 100
 # 可以「按网关单独覆盖」的设置项 —— 只含跟这台网关本身有关的几项：
 # 怎么接听、响铃多久、要不要录音、用哪种语言识别。其余（是否转写/翻译/通知/保留天数）仍是全局设置。
 DEVICE_SETTING_KEYS = ("answer_mode", "answer_delay", "recording",
-                       "transcribe_language", "transcribe_language_used")
+                       "transcribe_language", "transcribe_language_used", "greeting")
 
 def valid_device_settings(values):
     """校验「单台网关的设置覆盖」，返回过滤后的 dict。
@@ -107,6 +108,9 @@ def valid_device_settings(values):
             if type(value) is not int or not 5 <= value <= 20: raise ValueError("设置超出范围")
         elif key == "transcribe_language":
             if value not in ("auto", "zh", "en"): raise ValueError("识别语言无效")
+        elif key == "greeting":     # 留言模板编号，空 = 系统默认；在不在由接口查
+            if not isinstance(value, str) or not re.fullmatch("(%s)?" % greetings.ID, value):
+                raise ValueError("留言编号无效")
         else:   # transcribe_language_used
             if value not in ("", "zh", "en"): raise ValueError("识别语言无效")
         cleaned[key] = value
@@ -3975,6 +3979,18 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                 self.reply(200, dict(email=self.user_email, role=self.user_role, auth=self.auth_kind,
                                      deletion_purge_at=purge_at))
                 return
+            match = re.fullmatch(r'/v1/greetings/(%s)/audio' % greetings.ID, self.path)
+            if match:       # 试听公共留言模板：登录就能听
+                try:
+                    data = greetings.path(voice_root or "", match[1]).read_bytes()
+                except OSError:
+                    self.reply(404, {}); return
+                self.send_response(200)
+                self.send_header('Content-Type', 'audio/wav')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if self.path.startswith('/v1/recordings'):
                 if not voice_root:
                     self.reply(503, {'error':'录音服务未配置'}); return
@@ -4194,7 +4210,8 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                     if not self.owns_device(db, target):
                         self.reply(404, {"error": "设备不存在"}); return
                     self.reply(200, dict(overrides=voice_storage.device_settings(voice_root, target),
-                                         effective=voice_storage.settings_for(voice_root, target)))
+                                         effective=voice_storage.settings_for(voice_root, target),
+                                         greetings=greetings.listing(voice_root)))
                 elif self.path == "/v1/contacts":
                     rows = db.execute("SELECT number,name,updated_at FROM contacts WHERE owner_id=? ORDER BY name,number",
                                       (self.user_id,)).fetchall()
@@ -4935,9 +4952,14 @@ def handler(path, token, device_token=None, voice_account=None, voice_root=None,
                             if not self.owns_device(db, target):
                                 self.reply(404, {"error": "设备不存在"}); return
                             overrides = valid_device_settings(data)
+                            if overrides.get("greeting") and overrides["greeting"] not in \
+                                    {item["id"] for item in greetings.listing(voice_root)}:
+                                self.reply(400, {"error": "这段留言已经不在了，请重新选择"}); return
                             # 静音 / 关机设置存在同一份覆盖里，但由 /quiet 单独改：这里整份覆盖时原样保留。
                             kept = {k: v for k, v in voice_storage.device_settings(voice_root, target).items()
-                                    if k in quiet.KEYS}
+                                    if k in quiet.KEYS
+                                    # 旧版 App 保存时不带留言这一项：保留已选的，别冲掉。
+                                    or (k == "greeting" and overrides and k not in overrides)}
                             voice_storage.save_device_settings(voice_root, target, {**overrides, **kept})
                             # 新设置已写进语音库（整份覆盖、带保存时间）：上一任的待清理这时才结掉；
                             # 写失败会抛出，待办留着，后台照样清。

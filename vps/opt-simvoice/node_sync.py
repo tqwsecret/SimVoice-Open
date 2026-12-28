@@ -6,6 +6,7 @@
 """
 import json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
+import greetings
 import site_config
 from site_config import SITE
 import voice_storage as storage
@@ -203,6 +204,12 @@ def sync_state(root):
         render_endpoints(data['endpoints'])   # 先整份校验：坏数据既不应用策略也不写端点
     apply_state(root, data)
     apply_endpoints(data.get('endpoints'))
+    if isinstance(data.get('greetings'), list):     # 老版本主控不发这一项：本地的不动
+        greetings.sync(root, data['greetings'], fetch_greeting)
+
+
+def fetch_greeting(ident):
+    return subprocess.run(SSH + ['greeting ' + ident], capture_output=True, timeout=60, check=True).stdout
 
 
 def cycle(root=ROOT):

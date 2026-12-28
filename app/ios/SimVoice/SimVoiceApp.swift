@@ -278,6 +278,9 @@ enum L10n {
         "未允许": "Not allowed",
         "自动接听": "Auto answer",
         "服务器立即接听": "Answer immediately on server", "无人接听后接管": "Take over after no answer",
+        "留言": "Greeting", "系统默认": "System default", "试听留言": "Play greeting",
+        "留言播放失败，请重试": "Could not play the greeting. Please retry.",
+        "这段留言已经不在了，请重新选择": "That greeting is no longer available. Please choose another.",
         "响铃": "Ring", "录音范围": "Recording scope",
         "自动接听的电话": "Auto-answered calls only", "全部 SIM 通话": "All SIM calls",
         "识别语言": "Transcription language", "跟随系统": "Follow system", "中文": "中文", "English": "English",
@@ -3490,7 +3493,7 @@ struct Preferences: Codable {
     }
 
     func saveGatewaySettings(deviceID: Int, answerMode: String, answerDelay: Int,
-                             recording: String, transcribeLanguage: String) async -> String? {
+                             recording: String, transcribeLanguage: String, greeting: String?) async -> String? {
         guard connected else { return L("未连接服务器，请先连接") }
         guard !busy else { return L("正在处理上一项，请稍后再试") }
         busy = true
@@ -3499,11 +3502,12 @@ struct Preferences: Codable {
         // 「跟随系统」要由 App 解析成实际语言（zh/en）—— whisper worker 只认 transcribe_language_used。
         let probe = Preferences(transcribe_language: transcribeLanguage)
         let delay = min(max(answerDelay, 5), 20)
-        let body: [String: Any] = ["answer_mode": answerMode,
+        var body: [String: Any] = ["answer_mode": answerMode,
                                    "answer_delay": delay,
                                    "recording": recording,
                                    "transcribe_language": transcribeLanguage,
                                    "transcribe_language_used": probe.resolvedTranscribeLanguage]
+        if let greeting { body["greeting"] = greeting }   // nil = 服务器还没有留言模板功能
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return L("保存失败，请重试") }
         do {
             _ = try await requestData("devices/\(deviceID)/settings", data: data)
@@ -3518,7 +3522,8 @@ struct Preferences: Codable {
             let savedRecording = effective["recording"] as? String
             let savedLanguage = effective["transcribe_language"] as? String
             guard savedMode == answerMode, savedDelay == delay,
-                  savedRecording == recording, savedLanguage == transcribeLanguage else {
+                  savedRecording == recording, savedLanguage == transcribeLanguage,
+                  greeting == nil || effective["greeting"] as? String == greeting else {
                 return L("服务器没有保存成功，请重试")
             }
             notice = L("已保存")
@@ -5493,6 +5498,11 @@ struct SettingsView: View {
     @State private var gwAnswerDelay = 20
     @State private var gwRecording = "off"
     @State private var gwTranscribeLanguage = "auto"
+    /// 自动接听时放哪段公共留言（空 = 系统默认）；gwGreetings 为 nil = 服务器还没有这个功能，不显示。
+    @State private var gwGreeting = ""
+    @State private var gwGreetings: [GreetingOption]?
+    @State private var greetingPlayer: AVAudioPlayer?
+    @State private var greetingLoading = false
     /// 已经把这台网关的设置读进上面几个 @State 的设备号；换设备时重读（0 = 还没读）。
     @State private var gwLoadedDevice = 0
     // 两个「保存」按钮都弹框：成功/失败都以服务器回读结果为准。
@@ -5642,7 +5652,32 @@ struct SettingsView: View {
         gwAnswerDelay = min(max(payload.overrides.answer_delay ?? payload.effective.answer_delay, 5), 20)
         gwRecording = payload.overrides.recording ?? payload.effective.recording
         gwTranscribeLanguage = payload.overrides.transcribe_language ?? payload.effective.transcribe_language
+        gwGreetings = payload.greetings
+        // 选的那段已被删掉：服务器放的是系统默认，这里也照实显示。
+        let chosen = payload.overrides.greeting ?? ""
+        gwGreeting = (payload.greetings ?? []).contains { $0.id == chosen } ? chosen : ""
         gwLoadedDevice = device.id
+    }
+
+    private func playGreeting() async {
+        let id = gwGreeting
+        guard !id.isEmpty, !greetingLoading, !voice.hasCall else { return }
+        greetingLoading = true
+        defer { greetingLoading = false }
+        do {
+            let data = try await store.requestData("greetings/\(id)/audio")
+            guard !voice.hasCall, gwGreeting == id else { return }   // 等下载时来电了，或改选了别的
+            greetingPlayer?.stop()
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            let player = try AVAudioPlayer(data: data)
+            greetingPlayer = player
+            guard player.play() else { throw URLError(.cannotDecodeContentData) }
+        } catch {
+            gwSaveTitle = lang.t("留言播放失败，请重试")
+            gwSaveMessage = ""
+            showGwSaveAlert = true
+        }
     }
 
     var body: some View {
@@ -5896,7 +5931,8 @@ struct SettingsView: View {
                                 Task {
                                     let error = await store.saveGatewaySettings(deviceID: device.id,
                                         answerMode: gwAnswerMode, answerDelay: gwAnswerDelay,
-                                        recording: gwRecording, transcribeLanguage: gwTranscribeLanguage)
+                                        recording: gwRecording, transcribeLanguage: gwTranscribeLanguage,
+                                        greeting: gwGreetings == nil ? nil : gwGreeting)
                                     gwSaveTitle = error == nil ? lang.t("已保存") : lang.t("保存失败")
                                     gwSaveMessage = error ?? lang.t("服务器已确认：这台 SIM 的设置已生效")
                                     showGwSaveAlert = true
@@ -5919,6 +5955,19 @@ struct SettingsView: View {
                         // 上限 20 秒：设备侧 config.lua 的 SIP_RING_TIMEOUT_MS＝25 秒，
                         // 响铃超时即挂断蜂窝来电，选 30/60 秒根本等不到代接。
                         Stepper("\(lang.t("响铃")) \(gwAnswerDelay) \(lang.t("秒"))", value: $gwAnswerDelay, in: 5...20, step: 5)
+                        if let greetings = gwGreetings {
+                            Picker(lang.t("留言"), selection: $gwGreeting) {
+                                Text(lang.t("系统默认")).tag("")
+                                ForEach(greetings) { Text($0.name).tag($0.id) }
+                            }
+                            .onChange(of: gwGreeting) { _ in greetingPlayer?.stop() }
+                            .onChange(of: voice.hasCall) { active in if active { greetingPlayer?.stop() } }
+                            .onDisappear { greetingPlayer?.stop() }
+                            if !gwGreeting.isEmpty {
+                                Button(lang.t("试听留言")) { Task { await playGreeting() } }
+                                    .disabled(!store.connected || greetingLoading || voice.hasCall)
+                            }
+                        }
                         Picker(lang.t("录音范围"), selection: $gwRecording) {
                             Text(lang.t("关闭", "off")).tag("off")
                             Text(lang.t("自动接听的电话")).tag("automatic")
@@ -6143,8 +6192,15 @@ private struct DeviceOverrides: Decodable {
     let answer_delay: Int?
     let recording: String?
     let transcribe_language: String?
+    let greeting: String?
 }
-private struct DeviceSettingsPayload: Decodable { let overrides: DeviceOverrides; let effective: Preferences }
+/// 公共留言模板（服务器上所有账号共用）。
+private struct GreetingOption: Decodable, Identifiable { let id: String; let name: String }
+private struct DeviceSettingsPayload: Decodable {
+    let overrides: DeviceOverrides
+    let effective: Preferences
+    let greetings: [GreetingOption]?
+}
 
 struct LoginView: View {
     @EnvironmentObject private var store: Store

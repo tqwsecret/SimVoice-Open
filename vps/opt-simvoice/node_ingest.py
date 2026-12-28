@@ -1,13 +1,15 @@
 #!/usr/bin/python3
 """美国主控这边：语音节点（如香港）通过受限 SSH 密钥调用的唯一入口。
 
-只有两个动作，由 authorized_keys 的 command= 强制进入这里：
+只有三个动作，由 authorized_keys 的 command= 强制进入这里：
   state                          把账号策略和录音/接听设置发给节点
   recording <id> <设备> <方向> <类型> <时间> <号码hex>   收一段录音（wav 走 stdin）
+  greeting <编号>                把一段公共留言模板发给节点（wav 走 stdout）
 收到的录音和本机录音走同一套流程：转写、通知、App 列表都不用区分来源。
 """
 import json, os, re, sys, tempfile
 from pathlib import Path
+import greetings
 import voice_storage as storage
 
 ROOT = '/var/lib/simvoice-voice'
@@ -82,7 +84,8 @@ def state(root, conf_dir=ASTERISK):
     if 'web_endpoints' in policy:
         shared['web_endpoints'] = policy['web_endpoints']
     return dict(policy=shared, settings=storage.settings(root), device_settings=overrides,
-                endpoints=voice_endpoints(policy, conf_dir))
+                endpoints=voice_endpoints(policy, conf_dir),
+                greetings=[item['id'] for item in greetings.listing(root)])
 
 
 def ingest(root, args, stream):
@@ -144,6 +147,8 @@ def main():
     args = os.environ.get('SSH_ORIGINAL_COMMAND', '').split()
     if args == ['state']:
         print(json.dumps(state(ROOT)))
+    elif len(args) == 2 and args[0] == 'greeting':
+        sys.stdout.buffer.write(greetings.path(ROOT, args[1]).read_bytes())
     elif len(args) in (6, 7) and args[0] == 'recording':
         # 号码为空时 split 会少一段，这里补回空串。
         ingest(ROOT, (args[1:] + [''])[:6], sys.stdin.buffer)
